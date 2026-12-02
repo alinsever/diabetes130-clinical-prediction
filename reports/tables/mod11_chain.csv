@@ -1,0 +1,6 @@
+holder (simpler),challenger,"AP gain, saved folds",standard error,folds better,(a) 4 of 5 folds,(b) gain > 1 SE,"gain, partition 44","gain, partition 45",(c) positive on both,outcome
+Dummy model,Minimal model,0.08827903489680686,0.0025206070006627934,5/5,True,True,0.08816966693777743,0.088154626985391,True,challenger takes the place
+Minimal model,"Logistic regression, set E",0.007313652737014992,0.0021451107934398134,5/5,True,True,0.007933358456377238,0.008166998748237892,True,challenger takes the place
+"Logistic regression, set E","Logistic regression, set A",0.0008557178050621784,0.0012175968898145257,4/5,True,False,0.00021215493255783425,0.000364912772719167,True,holder keeps the place
+"Logistic regression, set E","LightGBM, set E",0.019441762904997405,0.001985906310242628,5/5,True,True,0.01751686997190734,0.01629548315882967,True,challenger takes the place
+"LightGBM, set E","LightGBM, set A",0.003326001750279345,0.0018599210229409983,4/5,True,True,0.0030593893111439062,0.003910719737822232,True,challenger takes the place

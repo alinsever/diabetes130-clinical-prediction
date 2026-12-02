@@ -1,0 +1,21 @@
+config,num_leaves,min_child_samples,colsample_bytree,reg_lambda,note
+c00,15,100,0.7,5.0,configuration of the FE stage
+c01,63,400,1.0,1.0,random draw
+c02,15,20,0.5,0.0,random draw
+c03,31,50,0.7,20.0,random draw
+c04,31,20,1.0,0.0,random draw
+c05,31,400,0.35,0.0,random draw
+c06,3,200,0.2,20.0,random draw
+c07,31,200,0.35,20.0,random draw
+c08,31,100,0.35,20.0,random draw
+c09,7,200,0.5,5.0,random draw
+c10,63,20,0.5,1.0,random draw
+c11,3,400,0.7,0.0,random draw
+c12,7,200,0.35,20.0,random draw
+c13,63,20,0.35,0.0,random draw
+c14,15,20,0.7,100.0,random draw
+c15,31,200,0.35,1.0,random draw
+c16,15,800,0.2,20.0,random draw
+c17,3,200,0.2,1.0,random draw
+c18,3,200,0.35,20.0,random draw
+c19,5,50,0.2,100.0,random draw

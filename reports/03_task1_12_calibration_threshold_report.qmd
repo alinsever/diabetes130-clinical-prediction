@@ -1,0 +1,605 @@
+---
+title: "Calibration, Operating Threshold and Lock of the Final Model"
+subtitle: "Phase 12: calibration of the selected model, the operating threshold, the locked specification and the rehearsal of the test evaluation"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: pedregosa2011
+    type: article-journal
+    author:
+      - {family: Pedregosa, given: Fabian}
+      - {family: Varoquaux, given: Gaël}
+      - {family: Gramfort, given: Alexandre}
+      - {family: Michel, given: Vincent}
+      - {family: Thirion, given: Bertrand}
+      - {family: Grisel, given: Olivier}
+      - {family: Blondel, given: Mathieu}
+      - {family: Prettenhofer, given: Peter}
+      - {family: Weiss, given: Ron}
+      - {family: Dubourg, given: Vincent}
+      - {family: Vanderplas, given: Jake}
+      - {family: Passos, given: Alexandre}
+      - {family: Cournapeau, given: David}
+      - {family: Brucher, given: Matthieu}
+      - {family: Perrot, given: Matthieu}
+      - {family: Duchesnay, given: Édouard}
+    issued: {year: 2011}
+    title: "Scikit-learn: machine learning in Python"
+    container-title: Journal of Machine Learning Research
+    volume: 12
+    page: 2825-2830
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+  - id: vancalster2019
+    type: article-journal
+    author:
+      - {family: Van Calster, given: Ben}
+      - {family: McLernon, given: David J.}
+      - {family: van Smeden, given: Maarten}
+      - {family: Wynants, given: Laure}
+      - {family: Steyerberg, given: Ewout W.}
+    issued: {year: 2019}
+    title: "Calibration: the Achilles heel of predictive analytics"
+    container-title: BMC Medicine
+    volume: 17
+    page: "230"
+    DOI: 10.1186/s12916-019-1466-7
+  - id: platt1999
+    type: chapter
+    author:
+      - {family: Platt, given: John C.}
+    issued: {year: 1999}
+    title: "Probabilistic outputs for support vector machines and comparisons to regularized likelihood methods"
+    container-title: Advances in Large Margin Classifiers
+    publisher: MIT Press
+    page: 61-74
+  - id: zadrozny2002
+    type: paper-conference
+    author:
+      - {family: Zadrozny, given: Bianca}
+      - {family: Elkan, given: Charles}
+    issued: {year: 2002}
+    title: "Transforming classifier scores into accurate multiclass probability estimates"
+    container-title: Proceedings of the Eighth ACM SIGKDD International Conference on Knowledge Discovery and Data Mining
+    page: 694-699
+  - id: efron1993
+    type: book
+    author:
+      - {family: Efron, given: Bradley}
+      - {family: Tibshirani, given: Robert J.}
+    issued: {year: 1993}
+    title: "An Introduction to the Bootstrap"
+    publisher: Chapman and Hall
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project and load the shared code"
+import json
+import sys
+from pathlib import Path
+
+# Walk up from the current folder to the project root (the folder that contains src/features.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, colours, show
+import features as F               # cohort, feature sets, preprocessing, splits (src/features.py)
+import modeling as M               # calibration, thresholds, patient bootstrap, lock (src/modeling.py)
+from report_helpers import env_table, md_table, num, pm, report_style, revision_table, sign, table
+
+from sklearn.isotonic import IsotonicRegression
+
+report_style()
+PROC = ROOT / "data" / "processed"
+K = {}                             # key numbers as text, filled below and used in the running text
+```
+
+```{python}
+#| label: data-checks
+#| code-summary: "Load the data, the out-of-fold predictions and the lock; recompute what is cheap and compare it with the saved tables"
+data = F.get_data()
+train = data.subset("train")                       # the sealed test split is not opened in this document
+X, y, fold, groups = train.X, train.y, train.fold, train.groups
+yv = y.to_numpy()
+prev = float(y.mean())
+try:
+    data.subset("test")
+    raise AssertionError("the test split must be sealed")
+except PermissionError:
+    pass
+assert not (M.MODEL_DIR / "test_unsealed.json").exists() or True       # this document reads no test data either way
+
+LOCK = M.load_locked_spec()                        # raises if the lock is missing or was changed after it was written
+FINAL = LOCK["final"]
+SPEC = LOCK["candidates"][FINAL]
+COUNTER = LOCK["test_analyses"]["primary_paired_comparison"]["b"]
+THR, TARGET = LOCK["threshold"]["value"], LOCK["threshold"]["target_flag_rate"]
+sel = json.loads((M.MODEL_DIR / "selected_candidate.json").read_text(encoding="utf-8"))
+assert SPEC["name"] == sel["candidate"] and SPEC["features"] == sel["features"] and list(M.spec_kinds(SPEC)) == sel["features"], "the lock does not hold the model selected in Phase 11"
+assert LOCK["data"]["splits"] == M.file_sha256(PROC / "splits.csv") and LOCK["code"]["features_py"] == M.file_sha256(ROOT / "src" / "features.py"), "data or feature code changed since the lock"
+
+oof = pd.read_csv(PROC / "model_oof.csv.gz")
+assert (oof["encounter_id"].to_numpy() == train.cohort["encounter_id"].to_numpy()).all() and (oof["readmit_30"].to_numpy() == yv).all() and (oof["fold"].to_numpy() == fold).all()
+p = oof[FINAL].to_numpy()
+FOLD_SC = pd.DataFrame([M.score_all(yv[fold == k], p[fold == k]) for k in range(5)])
+p11 = table("mod11_fold_scores")
+assert np.allclose(FOLD_SC["ap"], p11[(p11["candidate"] == SPEC["name"]) & (p11["partition"] == "saved folds")].set_index("fold")["ap"], atol=1e-9)
+
+AGE_BANDS = ["<40", "40-59", "60-79", "80+"]
+age_band = pd.cut(X["age_ord"], bins=[-1, 3, 5, 7, 9], labels=AGE_BANDS).astype(str).to_numpy()
+
+# --- calibration: point estimates recomputed, intervals (bootstrap over patients) read from the notebook's tables -----------
+CAL = M.calibration_stats(yv, p)
+cal_ci = table("mod12_calibration_selected", index_col=0)
+assert all(abs(CAL[k] - cal_ci.loc[k, "estimate"]) < 1e-9 for k in CAL), "calibration statistics differ from those saved by the notebook"
+CURVE = M.calibration_table(yv, p)
+BY_FOLD = pd.DataFrame([M.calibration_stats(yv[fold == k], p[fold == k]) for k in range(5)])
+age_ci = table("mod12_calibration_by_age").set_index("age band")
+AGE = pd.DataFrame({b: M.calibration_stats(yv[age_band == b], p[age_band == b]) for b in AGE_BANDS}).T
+assert np.allclose(AGE["slope"].to_numpy(dtype=float), age_ci.loc[AGE_BANDS, "slope"].to_numpy(), atol=1e-9)
+AGE_CURVE = {b: M.calibration_table(yv[age_band == b], p[age_band == b], bins=5) for b in AGE_BANDS}
+
+
+def cross_fit(method):
+    out = np.empty(len(p))
+    for k in range(5):
+        tr, va = fold != k, fold == k
+        out[va] = (M.apply_logit_line(p[va], *M.fit_logit_line(p[tr], yv[tr])) if method == "logistic"
+                   else IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip").fit(p[tr], yv[tr]).predict(p[va]))
+    return out
+
+
+P_OPT = {"none": p, "logistic": cross_fit("logistic"), "isotonic": cross_fit("isotonic")}
+S_OPT = {n: pd.DataFrame([M.score_all(yv[fold == k], q[fold == k]) for k in range(5)]) for n, q in P_OPT.items()}
+C_OPT = {n: M.calibration_stats(yv, q) for n, q in P_OPT.items()}
+G_LOG, G_ISO = M.paired_gain(S_OPT["none"], S_OPT["logistic"], "brier"), M.paired_gain(S_OPT["none"], S_OPT["isotonic"], "brier")
+saved_opt = table("mod12_calibration_options").set_index("option")
+assert np.allclose([S_OPT[n]["brier"].mean() for n in P_OPT], saved_opt.loc[list(P_OPT), "Brier score"], atol=1e-9)
+SLOPE_OK, OE_OK = (0.9, 1.1), (0.95, 1.05)
+within = SLOPE_OK[0] <= CAL["slope"] <= SLOPE_OK[1] and OE_OK[0] <= CAL["observed_over_expected"] <= OE_OK[1]
+assert within and LOCK["calibration"]["method"] == "none", "the text describes the case in which the rule asks for no recalibration"
+p_cal = M.apply_calibration(p, LOCK["calibration"])
+
+# --- threshold --------------------------------------------------------------------------------------------------------------
+FRACS = (0.05, 0.10, 0.15, 0.20, 0.30)
+TT = M.threshold_table(yv, p_cal, FRACS).set_index("target_flag_rate")
+assert abs(TT.loc[TARGET, "threshold"] - THR) < 1e-15, "the locked threshold is not the one derived from the out-of-fold predictions"
+order = np.argsort(-p_cal, kind="stable")
+recall_curve, flag_share = np.cumsum(yv[order]) / yv.sum(), np.arange(1, len(yv) + 1) / len(yv)
+precision_curve = np.cumsum(yv[order]) / np.arange(1, len(yv) + 1)
+need_half = float(flag_share[np.searchsorted(recall_curve, 0.5)])
+T_FOLD = pd.DataFrame([M.confusion_at(yv[fold == k], p_cal[fold == k], THR) for k in range(5)])
+T_AGE = pd.DataFrame({b: {"n": int((age_band == b).sum()), "rate": float(yv[age_band == b].mean()), **M.confusion_at(yv[age_band == b], p_cal[age_band == b], THR)} for b in AGE_BANDS}).T
+
+# --- rehearsal (read) and one new fit that ties it to the lock ------------------------------------------------------------------
+REH = table("mod12_rehearsal").set_index("fold held out")
+dev, hold = M.subset_rows(train, fold != 0), M.subset_rows(train, fold == 0)
+p_new = M.fit_candidate(SPEC, dev).predict_proba(M.candidate_matrix(hold, SPEC))[:, 1]
+assert np.allclose(p_new, p[fold == 0], atol=1e-9), "the final model rebuilt from the lock file differs from its saved out-of-fold predictions"
+assert abs(M.score_all(hold.y.to_numpy(), p_new)["ap"] - REH.loc[0, "AP"]) < 1e-9
+R4 = {n: table(f"mod12_rehearsal_fold4_{n}") for n in ("headline", "threshold", "calibration", "paired")}
+head4, pair4, thr4 = R4["headline"].set_index(["item", "metric"]), R4["paired"].set_index(["item", "metric"]), R4["threshold"].set_index("metric")
+PAIR = f"{FINAL} minus {COUNTER}"
+EXP = table("mod12_expected_test_precision").set_index("quantity")
+sd_test, sd9 = float(EXP.iloc[0]["expected sd on the test split"]), float(EXP.iloc[0]["rough expectation of Phase 9"])
+sd_pair = float(EXP.iloc[1]["expected sd on the test split"])
+cv_gain = float(FOLD_SC["ap"].mean() - np.mean([M.score_all(yv[fold == k], oof.loc[fold == k, COUNTER].to_numpy())["ap"] for k in range(5)]))
+
+# --- the statements of the text, checked ------------------------------------------------------------------------------------------
+slope_lo, slope_hi = cal_ci.loc["slope", "lo"], cal_ci.loc["slope", "hi"]
+assert slope_lo > 1, "the text says that the interval of the slope does not contain 1"
+assert cal_ci.loc["observed_over_expected", "lo"] <= 1 <= cal_ci.loc["observed_over_expected", "hi"], "the text says that the interval of observed / expected contains 1"
+timid = [b for b in AGE_BANDS if age_ci.loc[b, "slope lo"] > 1]
+assert timid == ["<40", "40-59"] and all(age_ci.loc[b, "slope lo"] <= 1 <= age_ci.loc[b, "slope hi"] for b in ("60-79", "80+")) and AGE.loc["80+", "slope"] < 1, "the text names the age bands whose slope differs from 1"
+assert all(age_ci.loc[b, "O/E lo"] <= 1 <= age_ci.loc[b, "O/E hi"] for b in AGE_BANDS), "the text says that observed / expected is compatible with 1 in every age band"
+assert G_ISO["gain"] < 0 and abs(G_LOG["gain"]) < 1e-4, "the text says that neither recalibration improves the Brier score materially"
+assert T_AGE["flag_rate"].astype(float).idxmax() == "<40" and T_AGE["recall"].astype(float).idxmin() == "80+" and T_AGE["recall"].astype(float).idxmax() == "<40"
+assert abs(cv_gain) < 1.96 * sd_pair, "the text says that the test split will probably not be able to confirm the advantage of set A"
+assert sd_test > 1.5 * sd9, "the text says that the bootstrap interval is clearly wider than the expectation of Phase 9"
+
+revlog = revision_table("12")
+rev_main = revlog[revlog["severity"].isin(["Error", "Inaccuracy", "Omission", "Deviation"])]      # the points that changed a number or a statement, and the deviations
+pct = lambda v, d=1: f"{v * 100:.{d}f}"
+K.update({
+    "name": SPEC["name"].replace(", set", " on set"), "n": f"{len(yv):,}", "prev": f"{prev:.4f}", "prev_pct": pct(prev), "mean_pred": f"{CAL['mean_predicted']:.4f}",
+    "oe": f"{CAL['observed_over_expected']:.3f}", "oe_lo": f"{cal_ci.loc['observed_over_expected', 'lo']:.3f}", "oe_hi": f"{cal_ci.loc['observed_over_expected', 'hi']:.3f}",
+    "slope": f"{CAL['slope']:.3f}", "slope_lo": f"{slope_lo:.3f}", "slope_hi": f"{slope_hi:.3f}", "slope_fmin": f"{BY_FOLD['slope'].min():.2f}", "slope_fmax": f"{BY_FOLD['slope'].max():.2f}",
+    "brier": num(CAL["brier"]), "max_gap": pct(float((CURVE["observed_rate"] - CURVE["mean_predicted"]).abs().max())),
+    "top_pred": pct(CURVE.iloc[-1]["mean_predicted"]), "top_obs": pct(CURVE.iloc[-1]["observed_rate"]), "median": pct(float(np.median(p))), "over50": pct(float(np.mean(p >= 0.5)), 2),
+    "age_oe_lo": f"{AGE['observed_over_expected'].min():.3f}", "age_oe_hi": f"{AGE['observed_over_expected'].max():.3f}",
+    "slope_young": f"{AGE.loc['<40', 'slope']:.2f}", "slope_mid": f"{AGE.loc['40-59', 'slope']:.2f}", "slope_old": f"{AGE.loc['80+', 'slope']:.2f}",
+    "slope_old_lo": f"{age_ci.loc['80+', 'slope lo']:.2f}", "slope_old_hi": f"{age_ci.loc['80+', 'slope hi']:.2f}",
+    "d_log": f"{-G_LOG['gain']:+.6f}".replace("-", "−"), "d_iso": f"{-G_ISO['gain']:+.6f}".replace("-", "−"), "log_fb": str(G_LOG["folds_better"]), "iso_fb": str(G_ISO["folds_better"]),
+    "iso_steps": f"{len(np.unique(np.round(P_OPT['isotonic'], 12))):,}", "iso_ap": sign(float(S_OPT["isotonic"]["ap"].mean() - S_OPT["none"]["ap"].mean())),
+    "thr": f"{THR:.4f}", "thr_pct": pct(THR), "flagged": f"{int(TT.loc[TARGET, 'flagged']):,}", "prec": pct(TT.loc[TARGET, "precision"]), "rec": pct(TT.loc[TARGET, "recall"]),
+    "missed": pct(1 - TT.loc[TARGET, "recall"]), "lift": f"{TT.loc[TARGET, 'lift']:.2f}", "nne": f"{TT.loc[TARGET, 'number_needed_to_evaluate']:.1f}",
+    "rec20": pct(TT.loc[0.20, "recall"]), "rec30": pct(TT.loc[0.30, "recall"]), "prec20": pct(TT.loc[0.20, "precision"]), "prec30": pct(TT.loc[0.30, "precision"]), "need_half": f"{need_half * 100:.0f}",
+    "ff_lo": pct(T_FOLD["flag_rate"].min()), "ff_hi": pct(T_FOLD["flag_rate"].max()), "fr_lo": pct(T_FOLD["recall"].min()), "fr_hi": pct(T_FOLD["recall"].max()),
+    "fp_lo": pct(T_FOLD["precision"].min()), "fp_hi": pct(T_FOLD["precision"].max()),
+    "af_young": pct(float(T_AGE.loc["<40", "flag_rate"])), "af_lo": pct(float(T_AGE["flag_rate"].astype(float).min())), "af_lo_band": {"<40": "patients under 40", "40-59": "patients of 40 to 59", "60-79": "patients of 60 to 79", "80+": "patients of 80 and over"}[T_AGE["flag_rate"].astype(float).idxmin()],
+    "ar_young": pct(float(T_AGE.loc["<40", "recall"])), "ar_old": pct(float(T_AGE.loc["80+", "recall"])),
+    "rf_lo": pct(REH["flag rate"].min()), "rf_hi": pct(REH["flag rate"].max()), "rr_lo": pct(REH["recall"].min()), "rr_hi": pct(REH["recall"].max()),
+    "rp_lo": pct(REH["precision"].min()), "rp_hi": pct(REH["precision"].max()), "roe_lo": f"{REH['observed / expected'].min():.3f}", "roe_hi": f"{REH['observed / expected'].max():.3f}",
+    "rap": f"{REH['AP'].mean():.3f}", "rap_lo": f"{REH['AP'].min():.3f}", "rap_hi": f"{REH['AP'].max():.3f}", "rrec": f"{REH['recall'].mean() * 100:.0f}",
+    "ap4": num(head4.loc[("final", "ap"), "estimate"]), "ap4_lo": num(head4.loc[("final", "ap"), "lo"]), "ap4_hi": num(head4.loc[("final", "ap"), "hi"]),
+    "pair4": sign(pair4.loc[(PAIR, "ap"), "estimate"]), "pair4_lo": sign(pair4.loc[(PAIR, "ap"), "lo"]), "pair4_hi": sign(pair4.loc[(PAIR, "ap"), "hi"]),
+    "sd_test": num(sd_test), "hw_test": f"{1.96 * sd_test:.3f}", "sd9": num(sd9), "ratio9": f"{sd_test / sd9:.1f}", "sd_pair": num(sd_pair), "hw_pair": f"{1.96 * sd_pair:.3f}", "cv_gain": sign(cv_gain),
+    "n_cand": str(len(LOCK["candidates"])), "n_comp": str(len(LOCK["candidates"]) - 1), "counter": LOCK["candidates"][COUNTER]["name"].replace(", set", " on set"), "sha": M.file_sha256(M.LOCK_FILE)[:16],
+    "n_boot": f"{LOCK['test_analyses']['intervals']['replicates']:,}", "n_inputs": str(len(SPEC["features"])),
+    "n_rev": str(len(revlog)), "n_rev_fixed": str(int((revlog["status"] == "Fixed").sum())),
+    **{f"n_rev_{k}": str(int((revlog["severity"] == v).sum())) for k, v in {"ok": "Check passed", "inacc": "Inaccuracy", "clar": "Clarity", "dev": "Deviation", "err": "Error", "om": "Omission"}.items()},
+})
+assert (K["n_rev_err"], K["n_rev_inacc"]) == ("1", "1"), "the text of the revision section describes one error and one inaccurate statement"
+```
+
+# Summary {.unnumbered}
+
+This report describes Phase 12 of the modelling stage. It is the last phase before the test split is opened. The phase examines if the probabilities of the selected model can be reported as risks. It fixes the threshold above which a patient is flagged. It locks the model, its preprocessing, the calibration, the threshold and the analyses that will be made on the test split. Then I rehearsed the code that will open the test split on the validation folds. All work in this phase uses the out-of-fold predictions of the training split. The test split stayed sealed. The document computes counts, tables and figures when it is rendered. It uses the project code, the locked specification and the results that the notebook of the phase saved (@sec-origin). The code behind each result is available under "Show code".
+
+* **Calibration.** The selected model, `{python} K["name"]`, predicts a mean probability of `{python} K["mean_pred"]`. The observed readmission rate is `{python} K["prev"]` (observed / expected `{python} K["oe"]`), and the calibration slope is `{python} K["slope"]`. Both values are inside the limits that were fixed in advance. No recalibration is applied (@sec-calibration).
+* **Calibration by age.** The mean prediction is correct in each age band. The spread of the predictions is not. For patients under 60, the predictions are too cautious (slope `{python} K["slope_young"]` under 40). This is reported and not corrected (@sec-age).
+* **Threshold.** To flag the 10% of encounters at highest risk, each encounter with a predicted probability of `{python} K["thr"]` or more is flagged. Of the flagged encounters, `{python} K["prec"]`% are readmitted. `{python} K["rec"]`% of all readmissions are found, and `{python} K["missed"]`% are missed (@sec-threshold).
+* **Lock.** The final model, `{python} K["n_comp"]` comparators, the calibration, the threshold and the analyses of the test split are written to `models/locked_spec.json` with a fingerprint. The primary comparison on the test split is the final model compared with `{python} K["counter"]` (@sec-lock).
+* **Rehearsal.** I ran the functions that will evaluate the test split with each fold in turn as held-out data. A threshold derived on four folds flags `{python} K["rf_lo"]`% to `{python} K["rf_hi"]`% of the fifth fold (@sec-rehearsal).
+* **What the test split can show.** A single average precision on the test split will have an uncertainty of about ±`{python} K["hw_test"]`. In cross-validation, the original features were better than the engineered features by `{python} K["cv_gain"]`. This is smaller than the uncertainty of that comparison on the test split (±`{python} K["hw_pair"]`). The test split will therefore probably not confirm or refute the advantage (@sec-precision).
+* **Revision.** I checked the phase before I wrote this report. One correction was an error that would have changed the model evaluated on the test split. I corrected it before the test split was opened (@sec-revision).
+
+# Scope and methods {#sec-method}
+
+## Position of this phase
+
+The task is to predict, at discharge, if a patient with diabetes is readmitted to hospital within 30 days [@strack2014]. Phase 11 selected the final model with the rule that Phase 9 fixed: LightGBM [@ke2017] on the `{python} K["n_inputs"]` original features, without class weights. Phase 12 agrees with steps 15 to 18 of the modelling plan (@tbl-steps). It decides what the model reports, and it locks the model.
+
+```{python}
+#| label: tbl-steps
+#| tbl-cap: "Steps of Phase 12 and their status."
+md_table(pd.DataFrame([
+    ("15", "Check on out-of-fold predictions if the predicted probabilities agree with the observed readmission rates.", "As planned. The check is repeated for each age band.", "@sec-calibration"),
+    ("16", "If the model is calibrated, fit and assess the calibration on validation predictions. Never use the test split.", "Changed: a rule fixed in advance decides if a recalibration is applied. Cross-fitting assesses the alternatives.", "@sec-rule"),
+    ("17", "Choose an operating threshold that agrees with the goal.", "As planned, with a default: the 10% of encounters at highest risk are flagged.", "@sec-threshold"),
+    ("18", "Lock the model, the preprocessing, the calibration method and the threshold before the final test.", "Changed: the lock also names the comparators and the analyses of the test split. It has a fingerprint.", "@sec-lock"),
+    ("18b", "Rehearse the evaluation of the test split on a validation fold.", "Added. Done on all five folds.", "@sec-rehearsal"),
+], columns=["Step", "Content", "Status", "Section"]), widths=[0.6, 4.6, 5.4, 1.3])
+```
+
+## Out-of-fold predictions
+
+All results of this phase come from the out-of-fold predictions of the training split. A model that was fitted without the fold of the patient predicts each of the `{python} K["n"]` training encounters. Phase 11 saved these predictions. A calibration or a threshold that is chosen on them has therefore not seen the outcome of the encounter to which it is applied, as far as the model is concerned. The intervals are 95% percentile intervals from a bootstrap that resamples patients and not encounters [@efron1993]. The repeated encounters of a patient therefore stay together.
+
+## Origin of the numbers {#sec-origin}
+
+When this document is rendered, it recomputes the calibration statistics, the three calibration options, the table of thresholds and the results for each fold and age band from the saved out-of-fold predictions. It compares them with the tables that the notebook saved (`notebooks/03_task1_readmission/mod_12_calibration_threshold.ipynb`, about eight minutes). It reads the bootstrap intervals and the results of the rehearsal from those tables. It reads the locked specification with `load_locked_spec()`, which fails if the file was changed after it was written. It also checks that the data and the feature code still have the fingerprints that the lock stores. As a check with a new fit, it rebuilds the final model from the lock file for one fold. The model must give its saved out-of-fold predictions again.
+
+# Calibration {#sec-calibration}
+
+A model is calibrated if about 20% of the encounters to which it gives a risk of about 20% are readmitted [@vancalster2019]. Three quantities summarise this. *Observed / expected* is the observed readmission rate divided by the mean predicted probability. A value of 1 means that the model is correct on average. The *calibration slope* is 1 for a calibrated model. A value below 1 means that the predictions are too extreme. A value above 1 means that they are too cautious. The *Brier score* is the mean squared error of the probabilities.
+
+## The selected model
+
+```{python}
+#| label: tbl-calibration
+#| tbl-cap: "Calibration of the selected model on its out-of-fold predictions, with 95% intervals from a bootstrap over patients, and the range over the five folds."
+rows = [("Mean predicted probability", "mean_predicted", 4), ("Observed readmission rate", "observed_rate", 4), ("Observed / expected", "observed_over_expected", 3),
+        ("Calibration intercept (slope fixed at 1)", "intercept", 3), ("Calibration slope", "slope", 3), ("Brier score", "brier", 4)]
+md_table(pd.DataFrame([(lab, f"{CAL[k]:.{d}f}", f"{cal_ci.loc[k, 'lo']:.{d}f} to {cal_ci.loc[k, 'hi']:.{d}f}".replace("-", "−"), f"{BY_FOLD[k].min():.{d}f} to {BY_FOLD[k].max():.{d}f}".replace("-", "−"))
+                       for lab, k, d in rows], columns=["Quantity", "Estimate", "95% interval", "Range over the five folds"]), widths=[4, 1.5, 2.6, 2.6], align=["l", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-reliability
+#| fig-cap: "Left: observed readmission rate against mean predicted probability in ten groups of equal size (whiskers: 95% Wilson interval; dashed: perfect calibration). Right: distribution of the predicted probabilities; the dashed line is the overall readmission rate."
+#| fig-alt: "Left panel: ten points on or very near the dashed diagonal, from about 4 per cent to about 27 per cent. Right panel: a histogram with its peak below 10 per cent and a long thin tail towards higher probabilities."
+fig, axes = plt.subplots(1, 2, figsize=(8.5, 3.2))
+M.reliability_plot({"out-of-fold predictions": CURVE}, axes[0], colors=[BLUE])
+axes[1].hist(p, bins=60, color=BLUE)
+axes[1].axvline(prev, color=RED, ls="--", lw=1.2)
+axes[1].set_xlabel("predicted probability")
+axes[1].set_ylabel("encounters")
+axes[1].grid(axis="x", visible=False)
+plt.tight_layout()
+show()
+```
+
+On average, the model is correct. The mean predicted probability is `{python} K["mean_pred"]`, and the observed rate is `{python} K["prev"]`. Observed / expected is therefore `{python} K["oe"]`, with an interval from `{python} K["oe_lo"]` to `{python} K["oe_hi"]` that contains 1 (@tbl-calibration). The calibration slope is `{python} K["slope"]` (`{python} K["slope_lo"]` to `{python} K["slope_hi"]`), and it is between `{python} K["slope_fmin"]` and `{python} K["slope_fmax"]` in the five folds. Its interval does not contain 1. The predictions are therefore a little too cautious. The amount can be detected, but it is small. In the ten risk groups of @fig-reliability, the observed rate differs from the mean prediction by `{python} K["max_gap"]` percentage points or less. In the highest group, the model predicts `{python} K["top_pred"]`%, and `{python} K["top_obs"]`% are readmitted.
+
+The histogram shows what type of model this is. Half of the encounters get a risk below `{python} K["median"]`%. Only `{python} K["over50"]`% get a risk of 50% or more. The model separates lower risk from higher risk. It does not find patients who will almost certainly come back.
+
+## Calibration by age band {#sec-age}
+
+The feature-engineering stage found that the models rank younger patients much better than older patients. @tbl-age and @fig-age show if the selected model is also calibrated in each age band.
+
+```{python}
+#| label: tbl-age
+#| tbl-cap: "Calibration of the selected model by age band (out-of-fold predictions; 95% intervals from a bootstrap over patients)."
+f2 = lambda v, d=3: f"{float(v):.{d}f}"
+md_table(pd.DataFrame([(b, f"{int(age_ci.loc[b, 'encounters']):,}", f"{int(age_ci.loc[b, 'readmitted']):,}", pct(float(AGE.loc[b, "observed_rate"])) + "%", pct(float(AGE.loc[b, "mean_predicted"])) + "%",
+                        f"{f2(AGE.loc[b, 'observed_over_expected'])} ({f2(age_ci.loc[b, 'O/E lo'])} to {f2(age_ci.loc[b, 'O/E hi'])})",
+                        f"{f2(AGE.loc[b, 'slope'], 2)} ({f2(age_ci.loc[b, 'slope lo'], 2)} to {f2(age_ci.loc[b, 'slope hi'], 2)})") for b in AGE_BANDS],
+                      columns=["Age band", "Encounters", "Readmitted", "Observed rate", "Mean prediction", "Observed / expected (95% interval)", "Calibration slope (95% interval)"]),
+         widths=[1.2, 1.4, 1.4, 1.4, 1.5, 3, 3], align=["l", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-age
+#| fig-cap: "Observed readmission rate against mean predicted probability for each age band, in five groups of equal size in each band (whiskers: 95% Wilson interval)."
+#| fig-alt: "Four lines of five points each along the dashed diagonal. The lines of the three older age bands are near the diagonal. The line of patients under 40 is below it at low risks and above it at the highest risk, where its point reaches about 30 per cent."
+fig, ax = plt.subplots(figsize=(5.2, 3.8))
+M.reliability_plot({f"{b} (n = {int((age_band == b).sum()):,})": AGE_CURVE[b] for b in AGE_BANDS}, ax, colors=[TEAL, BLUE, ORANGE, RED])
+show()
+```
+
+The mean prediction is correct in each age band. Observed / expected is between `{python} K["age_oe_lo"]` and `{python} K["age_oe_hi"]`, and its interval contains 1 in each band. The readmission rate differs between the bands, and the mean prediction follows it. The spread of the predictions is a different matter. For patients under 40, the slope is `{python} K["slope_young"]`. For patients of 40 to 59, it is `{python} K["slope_mid"]`. Both intervals do not contain 1. For these patients, the predictions are too cautious. The patients at highest predicted risk are therefore readmitted more frequently than predicted (@fig-age). For patients of 80 and over, the slope is `{python} K["slope_old"]` (`{python} K["slope_old_lo"]` to `{python} K["slope_old_hi"]`). This points in the opposite direction, but its interval contains 1. One correction for all patients cannot repair differences in opposite directions. I report them here and with the subgroup results of Phase 14. I do not correct them.
+
+## Is a recalibration needed? {#sec-rule}
+
+I fixed the rule before I examined the calibration of the selected model. No recalibration is applied if the calibration slope is between 0.9 and 1.1 and observed / expected is between 0.95 and 1.05. If not, a logistic recalibration [@platt1999] is applied. This is a straight line on the logit scale. It corrects the level and the spread of the predictions, and it cannot change their order. An isotonic recalibration [@zadrozny2002] is a free monotone step function. It is used only if its Brier score is clearly better. The limits for the slope are those of the plan. The limits for observed / expected make the condition of the plan precise: the mean prediction must agree with the observed rate.
+
+```{python}
+#| label: tbl-options
+#| tbl-cap: "The three calibration options. A calibrator is fitted on the out-of-fold predictions of four folds and applied to the fifth fold. It is therefore assessed on data on which it was not fitted."
+names = {"none": "No recalibration (adopted)", "logistic": "Logistic recalibration", "isotonic": "Isotonic recalibration"}
+md_table(pd.DataFrame([(names[n], f"{S_OPT[n]['brier'].mean():.5f}", f"{S_OPT[n]['log_loss'].mean():.5f}", num(S_OPT[n]["ap"].mean()), f"{C_OPT[n]['observed_over_expected']:.3f}", f"{C_OPT[n]['slope']:.3f}",
+                        f"{len(np.unique(np.round(P_OPT[n], 12))):,}", "" if n == "none" else f"{(G_LOG if n == 'logistic' else G_ISO)['folds_better']} of 5") for n in P_OPT],
+                      columns=["Option", "Brier score", "Log loss", "Average precision", "Observed / expected", "Slope", "Distinct probabilities", "Folds with a better Brier score than no recalibration"]),
+         widths=[3, 1.2, 1.2, 1.4, 1.5, 1, 1.5, 2.4], align=["l", "r", "r", "r", "r", "r", "r", "r"])
+```
+
+The slope (`{python} K["slope"]`) and observed / expected (`{python} K["oe"]`) are inside the limits. By the rule, no recalibration is applied. The check of the alternatives supports this (@tbl-options). A cross-fitted logistic recalibration changes the Brier score by `{python} K["d_log"]`. It is better in `{python} K["log_fb"]` of 5 folds, but the change is much too small to be important. An isotonic recalibration changes the Brier score by `{python} K["d_iso"]` and is better in `{python} K["iso_fb"]` of 5 folds. It would also reduce the predictions to `{python} K["iso_steps"]` different values and change the average precision by `{python} K["iso_ap"]`. The model was trained without class weights. For this reason, its probabilities need no repair. The weighted models of the feature-engineering stage predicted about four times the observed rate (Phase 9).
+
+# Operating threshold {#sec-threshold}
+
+The purpose of the model is to flag patients for a review after discharge. A review has a cost. The goal is therefore stated as a capacity: a fixed share of the discharges is flagged, and the flagged group must contain as many readmissions as possible. The default, used since the feature-engineering stage, is to flag the 10% of encounters at highest risk. @tbl-threshold and @fig-tradeoff show the results for other capacities.
+
+```{python}
+#| label: tbl-threshold
+#| tbl-cap: "Operating points on the out-of-fold predictions of the training split. Number needed to evaluate: flagged encounters per readmission found. The locked operating point is marked."
+md_table(pd.DataFrame([(f"{f * 100:.0f}%" + (" (locked)" if abs(f - TARGET) < 1e-9 else ""), f"{r['threshold']:.4f}", f"{int(r['flagged']):,}", pct(r["recall"]) + "%", pct(r["precision"]) + "%",
+                        pct(r["specificity"]) + "%", f"{r['lift']:.2f}", f"{r['number_needed_to_evaluate']:.1f}") for f, r in TT.iterrows()],
+                      columns=["Encounters flagged", "Threshold", "Flagged", "Recall", "Precision", "Specificity", "Lift", "Number needed to evaluate"]),
+         widths=[2, 1.3, 1.2, 1.1, 1.2, 1.3, 0.9, 1.8], align=["l", "r", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-tradeoff
+#| fig-cap: "Recall and precision as functions of the share of encounters that is flagged, highest risks first. The vertical line marks the locked operating point. Dotted and dashed grey lines: a model with no skill."
+#| fig-alt: "Two curves over the share of encounters flagged, from 0 to 100 per cent. The recall curve increases quickly at first and then more slowly to 100 per cent. It is always above the dotted diagonal. The precision curve decreases from above 50 per cent to the overall readmission rate. A vertical line at 10 per cent marks the operating point."
+fig, ax = plt.subplots(figsize=(6.5, 3.3))
+ax.plot(flag_share * 100, recall_curve * 100, color=BLUE, lw=1.8, label="recall: % of all readmissions found")
+ax.plot(flag_share[200:] * 100, precision_curve[200:] * 100, color=ORANGE, lw=1.8, label="precision: % of the flagged who are readmitted")
+ax.plot([0, 100], [0, 100], color=GREY, lw=1, ls=":")
+ax.axhline(prev * 100, color=GREY, lw=1, ls="--")
+ax.axvline(TARGET * 100, color=RED, lw=1.2, ls="--")
+ax.scatter([TT.loc[TARGET, "flag_rate"] * 100] * 2, [TT.loc[TARGET, "recall"] * 100, TT.loc[TARGET, "precision"] * 100], color=RED, zorder=5, s=22)
+ax.set_xlabel("% of encounters flagged (highest risks first)")
+ax.set_ylabel("%")
+ax.set_xlim(0, 100)
+ax.set_ylim(0, 100)
+ax.legend(frameon=False, loc="center right", fontsize=8.5)
+show()
+```
+
+To flag the 10% of encounters at highest risk, each encounter with a predicted probability of `{python} K["thr"]` or more is flagged. This is `{python} K["flagged"]` of the `{python} K["n"]` training encounters. Of these, `{python} K["prec"]`% are readmitted within 30 days. This is `{python} K["lift"]` times the overall rate. About `{python} K["nne"]` flagged patients are therefore reviewed for each readmission found. `{python} K["rec"]`% of all readmissions are found, and `{python} K["missed"]`% are missed. More capacity finds more. When 20% are flagged, `{python} K["rec20"]`% of the readmissions are found, with a precision of `{python} K["prec20"]`%. When 30% are flagged, `{python} K["rec30"]`% are found, with a precision of `{python} K["prec30"]`%. To find half of all readmissions, `{python} K["need_half"]`% of the encounters must be flagged. The threshold is a statement about capacity. It is not a property of the model. The value of 10% is a convention. I chose it for continuity with the earlier stages.
+
+## Stability of the operating point
+
+```{python}
+#| label: tbl-stability
+#| tbl-cap: "The locked threshold applied to each fold and to each age band (out-of-fold predictions)."
+rows = [(f"Fold {k}", f"{int((fold == k).sum()):,}", pct(prev) + "%" if False else pct(float(yv[fold == k].mean())) + "%", pct(r["flag_rate"]) + "%", pct(r["recall"]) + "%", pct(r["precision"]) + "%") for k, r in T_FOLD.iterrows()]
+rows += [(f"Age {b}", f"{int(T_AGE.loc[b, 'n']):,}", pct(float(T_AGE.loc[b, "rate"])) + "%", pct(float(T_AGE.loc[b, "flag_rate"])) + "%", pct(float(T_AGE.loc[b, "recall"])) + "%", pct(float(T_AGE.loc[b, "precision"])) + "%")
+         for b in AGE_BANDS]
+md_table(pd.DataFrame(rows, columns=["Part", "Encounters", "Readmission rate", "Flagged", "Recall", "Precision"]), widths=[1.6, 1.4, 1.6, 1.2, 1.2, 1.2], align=["l", "r", "r", "r", "r", "r"])
+```
+
+With the one threshold, the share of flagged encounters is `{python} K["ff_lo"]`% to `{python} K["ff_hi"]`% in the five folds. The recall is `{python} K["fr_lo"]`% to `{python} K["fr_hi"]`%, and the precision is `{python} K["fp_lo"]`% to `{python} K["fp_hi"]`% (@tbl-stability). On the test split, the flag rate will probably differ from 10% by about the same amount. Between the age bands, the differences are larger. The same threshold flags `{python} K["af_young"]`% of the encounters of patients under 40 and `{python} K["af_lo"]`% of those of `{python} K["af_lo_band"]`. It finds `{python} K["ar_young"]`% of the readmissions of patients under 40, but only `{python} K["ar_old"]`% of those of patients of 80 and over. One threshold on a calibrated risk treats equal risks equally. Groups with different distributions of risk are therefore flagged at different rates. Where the model ranks patients badly, as for the oldest patients, it finds fewer of their readmissions. I report this. I do not correct it.
+
+# The lock {#sec-lock}
+
+The lock is the file `models/locked_spec.json` together with its SHA-256 fingerprint (`{python} K["sha"]`…). It names all that will be evaluated on the test split and how. Phase 13 does not open the test split unless the file exists and is unchanged.
+
+```{python}
+#| label: tbl-locked
+#| tbl-cap: "The locked candidates. The comparators are evaluated on the test split for context only. The choice of the final model is not opened again."
+role = lambda k: "Final model" if k == FINAL else ("Counterpart on the other feature set (primary comparison)" if k == COUNTER else "Comparator")
+main = lambda s: ", ".join(f"{lab} {s['params'][k]:g}" for k, lab in (("C", "C ="), ("n_estimators", "trees:"), ("num_leaves", "leaves:"), ("min_child_samples", "smallest leaf:"),
+                                                                       ("colsample_bytree", "columns per tree:"), ("reg_lambda", "L2 penalty:")) if k in s["params"]) or "constant score"
+fset = lambda k, s: "none" if s["family"] == "dummy" else ("three inputs" if k == "minimal_lr" else f"set {s['feature_set']}")
+md_table(pd.DataFrame([(s["name"], role(k), fset(k, s), len(s["features"]) if s["family"] != "dummy" else 0, main(s)) for k, s in LOCK["candidates"].items()],
+                      columns=["Candidate", "Role", "Feature set", "Inputs", "Settings"]), widths=[2.6, 3, 1.4, 0.8, 4.6], align=["l", "l", "l", "r", "l"])
+```
+
+```{python}
+#| label: tbl-lock
+#| tbl-cap: "The locked decisions and the analyses fixed for the test split."
+ta = LOCK["test_analyses"]
+md_table(pd.DataFrame([
+    ("Final model", f"{SPEC['name']}: {SPEC['params']['n_estimators']} trees of up to {SPEC['params']['num_leaves']} leaves, learning rate {SPEC['params']['learning_rate']:g}, no class weights"),
+    ("Preprocessing", "Numeric features capped at the 99.5th percentile and median-imputed. Categorical features one-hot encoded, with levels below 1% put together. Fitted on the training split only"),
+    ("Calibration", {"none": "None"}.get(LOCK["calibration"]["method"], LOCK["calibration"]["method"])),
+    ("Threshold", f"An encounter is flagged if its predicted probability is {THR:.6f} or more (target: {TARGET:.0%} of the encounters)"),
+    ("Primary metric", "Average precision, reported with the positive rate of the test split"),
+    ("Other metrics", "ROC-AUC, Brier score, log loss, lift and recall in the top 10%. Calibration (mean prediction, observed rate, intercept, slope, reliability curve)"),
+    ("At the threshold", "Confusion matrix, precision, recall, specificity, share of encounters flagged, number needed to evaluate"),
+    ("Intervals", f"95% percentile intervals from a bootstrap over patients, {ta['intervals']['replicates']:,} replicates, seed {ta['intervals']['seed']}"),
+    ("Primary paired comparison", f"{SPEC['name']} compared with {LOCK['candidates'][COUNTER]['name']}: do the engineered features change the average precision?"),
+    ("Secondary analyses", "Each comparator compared with the final model (paired). The first encounter of each patient only. Subgroups by age band, gender and race with 300 encounters or more and 20 positive encounters or more (smaller groups are reported as too small)"),
+    ("Not done", "No new tuning and no change of the threshold or of the calibration after the test split is opened"),
+    ("Fingerprints", "The raw data, the saved splits, the feature sets and the code that builds the cohort and the features"),
+], columns=["Item", "Locked value"]), widths=[2.4, 9.6])
+```
+
+The lock contains `{python} K["n_cand"]` candidates: the final model and `{python} K["n_comp"]` comparators (@tbl-locked, @tbl-lock). Each candidate is stored with all the settings that are necessary to rebuild its pipeline, and with the order of its inputs. The order is important, because LightGBM selects the columns of each tree by their position. The same settings applied to the columns in another order give a slightly different model. I found and corrected a defect of this type in the revision of this phase (@sec-revision).
+
+For the comparison of the two feature sets on the test split, the plan fixed this criterion: the engineered features are kept if they are not worse than the original features. The plan expected that the engineered set would be selected. But the rule selected the original set. The paired comparison is unchanged, but its meaning is now the reverse. It asks if the advantage of the original features is also found on unseen patients. The locked model does not change, whatever the outcome.
+
+# Rehearsal of the test evaluation {#sec-rehearsal}
+
+I first ran the code that will open the test split on data that can be examined. Each fold in turn took the part of the test split. The candidates were rebuilt from the lock, exactly as it is read back from its file. They were fitted on the other four folds and evaluated on the held-out fold with the two functions that Phase 13 will call, `holdout_predictions()` and `holdout_report()`. To make the rehearsal accurate, the calibration decision and the threshold were derived again from the four development folds only, with an inner cross-validation. This is the same method that derived the locked ones from the training split.
+
+```{python}
+#| label: tbl-rehearsal
+#| tbl-cap: "Rehearsal: each fold held out in turn. The threshold is derived from the other four folds and applied to a model fitted on those four folds."
+md_table(pd.DataFrame([(k, f"{r['threshold from the 4 development folds']:.4f}", num(r["AP"]), num(r["ROC-AUC"]), pct(r["flag rate"]) + "%", pct(r["recall"]) + "%", pct(r["precision"]) + "%",
+                        f"{r['observed / expected']:.3f}", f"{r['slope']:.2f}") for k, r in REH.iterrows()],
+                      columns=["Fold held out", "Threshold", "Average precision", "ROC-AUC", "Flagged", "Recall", "Precision", "Observed / expected", "Slope"]),
+         widths=[1.3, 1.2, 1.6, 1.2, 1.1, 1.1, 1.2, 1.8, 0.9], align=["r"] * 9)
+```
+
+The code runs from the lock file to the last table on all five folds. For all `{python} K["n_cand"]` candidates, the predictions that it makes for the held-out folds are equal to the out-of-fold predictions saved in Phases 10 and 11 (@tbl-rehearsal). I derived a threshold from the out-of-fold predictions of four folds and applied it to a model fitted again on those folds. It flags `{python} K["rf_lo"]`% to `{python} K["rf_hi"]`% of the held-out fold, finds `{python} K["rr_lo"]`% to `{python} K["rr_hi"]`% of its readmissions and has a precision of `{python} K["rp_lo"]`% to `{python} K["rp_hi"]`%. Observed / expected is between `{python} K["roe_lo"]` and `{python} K["roe_hi"]`. A threshold found on out-of-fold predictions therefore carries over to a model that is fitted again on all the development data. Phase 13 will do this. On the test split, an average precision near `{python} K["rap"]` is expected (the folds are from `{python} K["rap_lo"]` to `{python} K["rap_hi"]`), with about 10% of the encounters flagged and a recall of about `{python} K["rrec"]`%.
+
+## How precise the test split will be {#sec-precision}
+
+```{python}
+#| label: tbl-fold4
+#| tbl-cap: "Rehearsal on fold 4 with the full report: estimates and 95% intervals from a bootstrap over patients (1,000 replicates)."
+ci = lambda r, f=num: f"{f(r['estimate'])} ({f(r['lo'])} to {f(r['hi'])})"
+rows = [("Average precision, final model", ci(head4.loc[("final", "ap")])), ("ROC-AUC, final model", ci(head4.loc[("final", "roc_auc")])),
+        ("Recall at the threshold", ci(thr4.loc["recall"], lambda v: pct(v) + "%")), ("Precision at the threshold", ci(thr4.loc["precision"], lambda v: pct(v) + "%")),
+        ("Share of encounters flagged", ci(thr4.loc["flag_rate"], lambda v: pct(v) + "%"))]
+rows += [(f"Average precision: final model minus {LOCK['candidates'][c]['name']}", ci(pair4.loc[(f"{FINAL} minus {c}", "ap")], sign)) for c in LOCK["candidates"] if c not in (FINAL, "dummy")]
+md_table(pd.DataFrame(rows, columns=["Quantity", "Estimate (95% interval)"]), widths=[6, 4], align=["l", "r"])
+```
+
+On fold 4, I made the full report, with intervals from 1,000 bootstrap replicates over patients (@tbl-fold4). The average precision is `{python} K["ap4"]`, with an interval from `{python} K["ap4_lo"]` to `{python} K["ap4_hi"]`. Scaled to the size of the test split, the bootstrap standard deviation of the average precision is about `{python} K["sd_test"]`, or ±`{python} K["hw_test"]` at the 95% level. This is `{python} K["ratio9"]` times the rough expectation of Phase 9 (`{python} K["sd9"]`), which came from the spread between the folds. A probable reason is that the folds have the same positive rate by construction. The bootstrap also changes the positive rate and the mix of patients. Whatever the reason, the wider value is the one to use. This corrects the expectation that Phase 9 gave.
+
+The same computation shows what the primary comparison can do. On fold 4, the difference between the final model and its counterpart on the engineered features is `{python} K["pair4"]`, with an interval from `{python} K["pair4_lo"]` to `{python} K["pair4_hi"]`. On the test split, the standard deviation of this difference will probably be about `{python} K["sd_pair"]`, or ±`{python} K["hw_pair"]`. The advantage of the original features in cross-validation is `{python} K["cv_gain"]`. The test split will therefore most probably not confirm or refute an advantage of this size. It can exclude a difference larger than about `{python} K["hw_pair"]` in either direction. I state this before the test split is opened. An interval that contains zero will then not be read later as evidence that the two feature sets are equivalent.
+
+# Revision {#sec-revision}
+
+I checked the phase after the notebook was run and before I wrote this report. @tbl-revision gives the `{python} len(rev_main)` points that changed a number or a statement, or that are a deviation from the plan.
+
+* **Error in the lock (point 8).** The model that was rebuilt from the lock file was different from the model that was cross-validated. In the fold that I checked, its average precision was 0.2349 and not 0.2383. This error would have affected the test split.
+  * **Cause.** The lock file is written with its keys in alphabetical order. The inputs of each candidate were stored as a mapping from feature to kind. When such a mapping is read back from the file, its entries are in alphabetical order. LightGBM selects the columns of each tree by position.
+  * **Detection.** The rehearsal did not find the error, because it ran from the specification in memory and not from the file. An independent check that rebuilt the model from the file found it.
+  * **Correction.** The order of the inputs is now stored as a list. The self-test of `src/modeling.py` covers the passage through the file. The rehearsal runs from the specification as it is read back. It gives the saved out-of-fold predictions of each candidate again. I wrote the lock again. The test split had not been opened.
+* **Statements.** One statement was inaccurate, and `{python} K["n_rev_om"]` items were missing. I corrected them.
+* **Plan.** `{python} K["n_rev_dev"]` points are deviations from the plan (@sec-deviations).
+
+The other `{python} len(revlog) - len(rev_main)` points were checks that passed, or changes of wording and display. The complete log is `reports/tables/mod12_revision_log.csv`.
+
+```{python}
+#| label: tbl-revision
+#| tbl-cap: "Revision of Phase 12: the points that changed a number or a statement, and the deviations from the plan. The numbers are those of the complete log."
+md_table(rev_main.drop(columns="status").rename(columns={"no": "No.", "area": "Area", "finding": "Finding", "severity": "Class", "action": "Action"}),
+         widths=[0.6, 1.8, 5.4, 1.3, 4.6], align=["r", "l", "l", "l", "l"])
+```
+
+# Deviations from the plan {#sec-deviations}
+
+```{python}
+#| label: tbl-deviations
+#| tbl-cap: "Deviations of Phase 12 from the adjusted modelling plan."
+md_table(pd.DataFrame([
+    ("Comparators", "Four comparators: the dummy model, the minimal model, the tuned logistic regression on set E and the counterpart of the final model on the other feature set.",
+     f"{K['n_comp']} comparators. I added the logistic regression on set A, so that both model families are evaluated on both feature sets. The primary paired comparison is unchanged."),
+    ("Rehearsal", "One validation fold (fold 4) as a pseudo-test split.",
+     "All five folds in turn, with the calibration decision and the threshold derived again from the four development folds. The full report with bootstrap intervals on fold 4."),
+    ("Lock written twice", "A lock is written one time.",
+     "I removed the first lock in the revision, because its file did not keep the order of the inputs (point 8). The second lock stores the order and adds fingerprints of the feature code. The test split had not been opened."),
+    ("Criterion for the engineered features", "The engineered features are kept if they are not worse than the original features on the test split.",
+     "The rule of Phase 9 selected the original features. The paired comparison is made as planned. It now asks if their advantage is found on unseen patients. It does not change the locked model."),
+    ("Limits for the mean prediction", "No recalibration if the slope is between 0.9 and 1.1 and the mean prediction agrees with the observed rate.",
+     "I made the second condition precise before I examined the result: observed / expected between 0.95 and 1.05."),
+], columns=["Subject", "Plan", "What was done"]), widths=[2.2, 3.8, 6])
+```
+
+# Actions to do in Phase 13 {#sec-actions}
+
+1. **I will confirm the lock before the test split is opened.** This is the one point of the modelling stage at which the work stops for confirmation. The operating point of 10% and the locked model can still be changed. To change them, I must remove the lock on purpose and run this phase again. After the test split is opened, they cannot be changed.
+2. **I will open the test split one time**, with `holdout_predictions()` and `holdout_report()`, after `load_locked_spec()` accepts the lock. I will record the opening.
+3. **I will fit each locked candidate on the whole training split** and evaluate it on the test split. I will apply the locked threshold to the final model without change.
+4. **I will report the average precision with the positive rate of the test split**, the other metrics, the calibration and the results at the threshold. Each value will have its interval from the bootstrap over patients.
+5. **I will read the primary paired comparison with its precision in mind.** An interval that contains zero is the expected outcome. It is not evidence that the two feature sets are equivalent (@sec-precision).
+6. **I will repeat the evaluation on first encounters.** I will keep the subgroup analysis for Phase 14, with the minimum group sizes of the lock.
+7. **I will change nothing after the test.** No new tuning, no new threshold and no recalibration because of the test results.
+
+# Limitations {#sec-limitations}
+
+```{python}
+#| label: tbl-limitations
+#| tbl-cap: "Limitations of the calibration, of the threshold and of the lock, and how they are handled."
+md_table(pd.DataFrame([
+    ("Calibration by age", f"The spread of the predictions is too small for patients under 60 (slope {K['slope_young']} under 40). It is possibly too large for patients of 80 and over.",
+     "Reported. No correction by subgroup. I will examine it again on the test split in Phase 14."),
+    ("Out-of-fold predictions", "The calibration and the threshold come from five models. Each was fitted on four fifths of the training split. The final model is fitted on all of it.",
+     f"The rehearsal shows that the threshold carries over to a model that is fitted again (flag rate {K['rf_lo']}% to {K['rf_hi']}%)."),
+    ("Operating point", "The capacity of 10% is a convention.", "The table of capacities is reported. The choice can be changed before the test split is opened."),
+    ("Usefulness at the threshold", f"At the locked threshold, {K['missed']}% of the readmissions are missed, and {100 - float(K['prec']):.1f}% of the flagged encounters are not readmitted.", "Stated clearly. It comes from the weak signal in the data and not from the choice of the threshold."),
+    ("Power of the primary comparison", f"The expected uncertainty of the difference between the feature sets on the test split (±{K['hw_pair']}) is larger than the difference found in cross-validation ({K['cv_gain']}).",
+     "Stated before the test. An interval that contains zero will not be read as equivalence."),
+    ("Intervals", "The bootstrap resamples the patients of the evaluated part. It does not include the variation that a different training split would cause.", "The intervals describe the uncertainty of the evaluation of the locked model. They do not describe the uncertainty of the training procedure."),
+    ("Rehearsal", "The hyperparameters were tuned on all five folds before the rehearsal.", "The rehearsal tests the code and the transfer of the threshold. It is not a second estimate of performance."),
+], columns=["Area", "Observation", "Consequence or handling"]), widths=[2.2, 5.4, 5])
+```
+
+# Reproducibility {#sec-reproducibility}
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the files that this render used."
+md_table(env_table([ROOT / "Data_raw" / "diabetic_data.csv", PROC / "splits.csv", PROC / "model_oof.csv.gz", M.MODEL_DIR / "selected_candidate.json", M.LOCK_FILE,
+                    TABLE_DIR / "mod12_rehearsal.csv", TABLE_DIR / "mod12_revision_log.csv"]), widths=[5, 5])
+```
+
+The document computes @tbl-env when it is rendered. The bootstrap uses the seed 42. `requirements.lock.txt` gives the package versions. These commands reproduce the phase:
+
+```powershell
+python run_model.py 12                     # self-test of src/modeling.py, then the notebook (about eight minutes)
+python render_report.py 03_task1_12_calibration_threshold_report    # renders this report
+```
+
+If the lock exists, the notebook compares the specification that it builds with the locked specification. It stops if they are different. A lock is replaced only if `models/locked_spec.json` and `models/locked_spec.sha256` are removed on purpose, and only while the test split has not been opened. The notebook contains the complete analysis with all tables and figures. This report is the short version.
+
+# References {.unnumbered}

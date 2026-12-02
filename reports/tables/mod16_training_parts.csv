@@ -1,0 +1,7 @@
+method,description,training_rows,training_positive_rate,validation_positive_rate
+none,1. No correction (locked model),63579.2,0.11388630243314586,0.11388630235232924
+class_weight,2. Balanced class weights,63579.2,0.11388630243314586,0.11388630235232924
+rus_1to1,3a. Random undersampling to 1 : 1,14481.6,0.5,0.11388630235232924
+rus_1to3,3b. Random undersampling to 1 : 3,28963.2,0.25,0.11388630235232924
+ros,4. Random oversampling to 1 : 1,112676.8,0.5,0.11388630235232924
+smotenc,5. SMOTE-NC to 1 : 1,112676.8,0.5,0.11388630235232924

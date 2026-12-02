@@ -1,0 +1,11 @@
+area,limitation,consequence
+Data,"Historical data from 1999–2008, coded with ICD-9. Treatment, coding and readmission policies have changed since.",The model is a historical study; the results describe these historical data only.
+Validation design,The data have no dates and no hospital identifiers. Temporal validation and validation in other hospitals are not possible.,The test split measures the performance on unseen patients of the same data set only.
+Outcome,A readmission to a hospital outside the database is not visible; deaths and discharges to hospice were removed.,Some encounters labelled as not readmitted are probably wrong; absolute rates are not over-interpreted.
+Strength of the signal,ROC-AUC 0.681 on the test split; at the locked threshold about three readmissions in four are missed.,The model ranks risk; it does not identify individual patients who will be readmitted.
+Reliance on prior visits,The groups 'Prior visits' and 'Discharge destination' carry most of the importance; patients without prior stays are found less often.,The model works best for patients with a history of hospital use.
+Subgroups,The ROC-AUC differs between age bands; the calibration differs between age bands; small race groups have wide intervals.,Subgroup results are reported with intervals; no claim of parity is made.
+Operating point,The capacity of 10% is a convention; the flag rate at the locked threshold depends on the mix of patients.,The flag rate is reported for each subgroup.
+Clinical review,The ICD-9 groupings and drug classes of the engineered features were not reviewed clinically; the final model uses the original codes.,The groupings are approximate; no clinical conclusion is drawn from them.
+Interpretation,Permutation importance measures what the fitted model uses. It is not a causal effect.,Importances are not read as effects of treatment or patient characteristics.
+Test split used twice,The notebook of Phase 13 read the test split two times; the second run gave identical predictions.,No decision was made on the basis of the test results.

@@ -1,0 +1,4 @@
+simpler candidate,challenger,AP gain of the challenger,standard error,folds better,(a) at least 4 of 5 folds,(b) gain > 1 SE,provisional outcome
+Dummy,Minimal (3 inputs),0.08827903489680686,0.0025206070006627934,5/5,True,True,challenger replaces the simpler candidate
+Minimal (3 inputs),"Logistic regression, set E (C=0.01)",0.007313652737014992,0.0021451107934398134,5/5,True,True,challenger replaces the simpler candidate
+"Logistic regression, set E (C=0.01)","Logistic regression, set A (C=0.01)",0.0008557178050621784,0.0012175968898145257,4/5,True,False,simpler candidate is kept

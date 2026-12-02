@@ -1,0 +1,777 @@
+---
+title: "Exploratory Data Analysis of the Diabetes 130-US Hospitals Dataset"
+subtitle: "Data quality, readmission outcome, associations, information leakage and actions to do before modelling"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: uci296
+    type: dataset
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Diabetes 130-US Hospitals for Years 1999-2008"
+    publisher: UCI Machine Learning Repository
+    URL: https://archive.ics.uci.edu/dataset/296/diabetes+130-us+hospitals+for+years+1999-2008
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project, load the shared helpers and the table helper"
+import sys
+from pathlib import Path
+
+from IPython.display import Markdown, display
+
+# Walk up from the current folder to the project root (the folder that contains src/eda_helpers.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "eda_helpers.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, stats, load_raw, load_clean, rate_by, constants, ...
+
+from sklearn.metrics import mutual_info_score, roc_auc_score
+from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
+
+# Shared report helpers (src/report_helpers.py): figure style and Markdown table, the same as in the modelling reports
+from report_helpers import md_table, report_style
+
+report_style()
+
+
+raw = load_raw()                   # the CSV exactly as delivered ("?" kept)
+df = load_clean()                  # "?" -> NaN, plus derived columns (readmit_30, diagnosis groups, ...)
+dead = df["discharge_disposition_id"].isin(CANNOT_RETURN)
+model_df = df.loc[~dead].reset_index(drop=True)      # proposed modelling set: died / hospice removed
+y = model_df["readmit_30"]
+```
+
+```{python}
+#| label: key-numbers
+#| code-summary: "Key numbers: computed once here, then reused in the text and figures below"
+# --- outcome and class balance ---------------------------------------------------------------------
+p3 = df["readmitted"].value_counts(normalize=True) * 100
+rate_all, rate_model = df["readmit_30"].mean() * 100, y.mean() * 100
+
+# --- missing values, duplicates, repeated patients -------------------------------------------------
+miss_pct = df[list(raw.columns)].isna().mean() * 100
+hidden_pct = pd.Series({c: df[c].isin(codes).mean() * 100 for c, codes in UNKNOWN_CODES.items()})
+n_dup_id = int(raw["encounter_id"].duplicated().sum())
+n_dup_rows = int(raw.duplicated().sum())
+n_dup_noid = int(raw.drop(columns=ID_COLS).duplicated().sum())
+visits = df["patient_nbr"].value_counts()
+share_repeat_rows = df["patient_nbr"].map(visits).gt(1).mean() * 100
+
+# --- rows that are not at risk of readmission ------------------------------------------------------
+n_expired = int(df["discharge_disposition_id"].isin(EXPIRED_CODES).sum())
+n_hospice = int(df["discharge_disposition_id"].isin(HOSPICE_CODES).sum())
+
+
+# --- leakage: how well do "position in the patient's timeline" features predict readmission? -------
+def auc_dir(target, x):
+    a = roc_auc_score(target, x)
+    return max(a, 1 - a)                              # direction-free: 0.5 = no information
+
+
+cands = [  # (label, values, built from the patient's other encounters?)
+    ("History: not the last encounter of the patient", 1 - df["pt_is_last"], True),
+    ("History: number of encounters of the patient", df["pt_n_encounters"], True),
+    ("Clinical: prior inpatient visits", df["number_inpatient"], False),
+    ("Clinical: length of stay", df["time_in_hospital"], False),
+    ("Clinical: number of medications", df["num_medications"], False),
+]
+leak = pd.DataFrame({
+    "auc_30d": [auc_dir(df["readmit_30"], v) for _, v, _ in cands],
+    "auc_any": [auc_dir(df["readmit_any"], v) for _, v, _ in cands],
+    "history": [h for _, _, h in cands]}, index=[lab for lab, _, _ in cands])
+not_last = df["pt_is_last"] == 0
+
+# --- patient overlap between training and test -----------------------------------------------------
+pats = df["patient_nbr"].to_numpy()
+ov = []
+for seed in range(5):
+    idx = np.random.default_rng(seed).permutation(len(df))
+    cut = int(0.8 * len(df))
+    ov.append(np.isin(pats[idx[cut:]], np.unique(pats[idx[:cut]])).mean() * 100)
+overlap_random = float(np.mean(ov))
+tr, te = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=0).split(df, groups=df["patient_nbr"]))
+overlap_group = np.isin(pats[te], np.unique(pats[tr])).mean() * 100
+
+# --- which variables carry information? mutual information with the outcome, plus a noise floor ----
+feat = {}
+for c in raw.columns:
+    if c in ID_COLS + [TARGET]:
+        continue
+    s = model_df[f"{c}_group"] if c in DIAG_COLS else model_df[c]
+    if c in ["number_outpatient", "number_emergency", "number_inpatient"]:
+        s = capped(s, 3)                              # zero-heavy counts: 0 / 1 / 2 / 3+
+    elif c in NUM_COLS:
+        s = pd.qcut(s, q=10, duplicates="drop").astype(str)
+    feat[c] = fill_missing(s).astype(str)
+F = pd.DataFrame(feat)
+p = y.mean()
+H = -(p * np.log(p) + (1 - p) * np.log(1 - p))        # entropy of the outcome
+mi = pd.Series({c: mutual_info_score(F[c], y) for c in F.columns}) / H * 100
+noise = pd.DataFrame({k: {c: mutual_info_score(F[c], np.random.default_rng(k).permutation(y.values)) for c in F.columns}
+                      for k in range(5)}).mean(axis=1) / H * 100          # same score with a shuffled outcome
+rank = pd.DataFrame({"info_pct": mi, "noise_floor_pct": noise})
+rank["clearly_informative"] = rank["info_pct"] > 3 * rank["noise_floor_pct"] + 0.02
+rank = rank.sort_values("info_pct", ascending=False)
+
+# --- pre-formatted numbers for the text (used as inline `{python} K[...]`) -------------------------
+K = {
+    "n_enc": f"{len(df):,}", "n_pat": f"{df['patient_nbr'].nunique():,}", "n_cols": str(raw.shape[1]),
+    "n_mod": f"{len(model_df):,}",
+    "p_no": f"{p3['NO']:.1f}", "p_gt30": f"{p3['>30']:.1f}", "p_lt30": f"{p3['<30']:.1f}",
+    "rate_all": f"{rate_all:.1f}", "rate_model": f"{rate_model:.1f}", "one_in": f"{100 / rate_model:.0f}",
+    "base_acc": f"{100 - rate_model:.1f}",
+    "miss_weight": f"{miss_pct['weight']:.1f}", "miss_spec": f"{miss_pct['medical_specialty']:.1f}",
+    "miss_payer": f"{miss_pct['payer_code']:.1f}", "miss_race": f"{miss_pct['race']:.1f}",
+    "hid_type": f"{hidden_pct['admission_type_id']:.1f}", "hid_source": f"{hidden_pct['admission_source_id']:.1f}",
+    "hid_disch": f"{hidden_pct['discharge_disposition_id']:.1f}",
+    "a1c_none": f"{(df['A1Cresult'] == 'None').mean() * 100:.1f}", "glu_none": f"{(df['max_glu_serum'] == 'None').mean() * 100:.1f}",
+    "n_dead": f"{int(dead.sum()):,}", "n_expired": f"{n_expired:,}", "n_hospice": f"{n_hospice:,}",
+    "dup_id": str(n_dup_id), "dup_rows": str(n_dup_rows), "dup_noid": str(n_dup_noid),
+    "repeat_share": f"{share_repeat_rows:.0f}", "max_visits": str(int(visits.max())),
+    "leak_any": f"{leak.loc[leak['history'], 'auc_any'].max():.2f}", "leak_30": f"{leak.loc[leak['history'], 'auc_30d'].max():.2f}",
+    "best_clin": f"{leak.loc[~leak['history'], 'auc_30d'].max():.2f}",
+    "notlast_any": f"{df.loc[not_last, 'readmit_any'].mean() * 100:.1f}", "last_any": f"{df.loc[~not_last, 'readmit_any'].mean() * 100:.1f}",
+    "notlast_30": f"{df.loc[not_last, 'readmit_30'].mean() * 100:.1f}", "last_30": f"{df.loc[~not_last, 'readmit_30'].mean() * 100:.1f}",
+    "ov_rand": f"{overlap_random:.1f}", "ov_grp": f"{overlap_group:.1f}",
+    "top3": ", ".join(rank.index[:3]),
+    "mi_top": f"{rank['info_pct'].iloc[0]:.1f}",
+    "n_informative": str(int(rank["clearly_informative"].sum())), "n_features": str(len(rank)),
+    "inp0": f"{df.loc[df['inpatient_band'] == '0', 'readmit_30'].mean() * 100:.1f}",
+    "inp5": f"{df.loc[df['number_inpatient'] >= 5, 'readmit_30'].mean() * 100:.1f}",
+}
+```
+
+# Summary {.unnumbered}
+
+This report describes the exploratory data analysis (EDA) that was done before any predictive modelling. The analysis examines the quality of the data, the readmission outcome, the variables that relate to the outcome, and the risk of information leakage. The report also lists the **actions to do** before modelling (@sec-actions). The document computes all numbers, tables and figures from the raw data when it is rendered. The code behind each result is available under "Show code".
+
+* **Data.** The data contain `{python} K["n_enc"]` hospital encounters of `{python} K["n_pat"]` patients with diabetes. `{python} K["n_cols"]` columns describe the encounters. The data come from 130 US hospitals (1999–2008). No encounter appears twice. But `{python} K["repeat_share"]`% of the rows belong to patients that appear more than one time.
+* **Outcome.** `{python} K["p_no"]`% of the encounters have no readmission. `{python} K["p_gt30"]`% have a readmission after more than 30 days. `{python} K["p_lt30"]`% have a readmission **within 30 days**. In the modelling set, the 30-day outcome is positive for `{python} K["rate_model"]`% of the encounters (about 1 in `{python} K["one_in"]`). A classifier that always predicts "no readmission" is therefore `{python} K["base_acc"]`% accurate. Accuracy is the wrong metric (@fig-target).
+* **Data quality.** `weight` has `{python} K["miss_weight"]`% missing values. `medical_specialty` has `{python} K["miss_spec"]`%. `payer_code` has `{python} K["miss_payer"]`%. Three coded columns contain hidden "unknown" values (@fig-missing, @tbl-quality).
+* **Rows with no risk of readmission.** `{python} K["n_dead"]` encounters ended in death or in discharge to hospice care. I will remove these rows from the modelling set.
+* **Weak signal in a few variables.** Only `{python} K["n_informative"]` of `{python} K["n_features"]` variables are clearly above the noise floor. The strongest variables are `{python} K["top3"]` (@fig-mi-ranking). The 30-day rate is `{python} K["inp0"]`% for patients with no prior inpatient visit. It is `{python} K["inp5"]`% for patients with five or more prior inpatient visits (@fig-prior-inpatient).
+* **Information leakage is the main methodological risk.** Some variables only show where an encounter is in the history of a patient. These variables predict readmission with an AUC of up to `{python} K["leak_any"]` (readmission at any time) and `{python} K["leak_30"]` (readmission within 30 days). The strongest clinical variable has an AUC of `{python} K["best_clin"]` (@fig-leakage-auc). A random split of the rows puts about `{python} K["ov_rand"]`% of the test rows in patients that the model saw during training (@fig-overlap). The data **must be split by patient**.
+* **Limits.** Most patients are Caucasian or African American. The data are historical (1999–2008). The data contain no dates and no hospital identifiers (@sec-limitations).
+
+# Data and methods
+
+## Data source
+
+The analysis uses the *Diabetes 130-US Hospitals for Years 1999–2008* dataset. The UCI Machine Learning Repository distributes it [@uci296]. @strack2014 describe it. The dataset has one row for each inpatient encounter of a patient with diabetes. The data come from the clinical databases of 130 US hospitals and integrated delivery networks. The publication states which encounters the extraction kept. Each kept encounter has a diabetes diagnosis, a stay of 1 to 14 days, laboratory tests and administered medication. The data come in two files. `diabetic_data.csv` contains the encounters. `IDS_mapping.csv` gives the meaning of the numeric codes for admission type, discharge destination and admission source. The data are de-identified. A patient can appear in more than one row.
+
+## Variables
+
+@tbl-variables puts the `{python} K["n_cols"]` columns in groups by their role. The types and permitted values of the columns were compared with the documentation (notebook `01_dataset_understanding`).
+
+```{python}
+#| label: tbl-variables
+#| tbl-cap: "The columns of the dataset, in groups by role."
+GROUPS = {
+    "Identifiers": (ID_COLS, "Encounter identifier (unique) and patient identifier (repeated for a patient with more than one encounter)."),
+    "Demographics": (["race", "gender", "age", "weight"], "Race, gender, age in ten-year bands, weight band."),
+    "Admission and discharge": (CODE_COLS + ["payer_code", "medical_specialty"],
+                                "Admission type, admission source and discharge destination (numeric codes that `IDS_mapping.csv` explains), payer, specialty of the admitting physician."),
+    "Stay and clinical activity": (["time_in_hospital", "num_lab_procedures", "num_procedures", "num_medications", "number_diagnoses"],
+                                   "Length of stay in days. Number of laboratory tests, procedures and different medications. Number of diagnoses that were entered."),
+    "Prior utilisation": (["number_outpatient", "number_emergency", "number_inpatient"],
+                          "Outpatient, emergency and inpatient visits in the year before the encounter."),
+    "Diagnoses": (DIAG_COLS, "Primary diagnosis and two more diagnoses, as ICD-9 codes."),
+    "Laboratory results": (["max_glu_serum", "A1Cresult"], "Serum glucose and HbA1c. `None` means that the test was not done."),
+    "Diabetes medication": (MED_COLS + ["change", "diabetesMed"],
+                            "23 drug columns (No / Steady / Up / Down during the stay). Whether a diabetes medication was changed. Whether a diabetes medication was prescribed."),
+    "Outcome": (["readmitted"], "Readmission: `NO`, `>30` (after more than 30 days) or `<30` (within 30 days)."),
+}
+assert sorted(sum((cols for cols, _ in GROUPS.values()), [])) == sorted(raw.columns), "each column must belong to exactly one group"
+md_table(pd.DataFrame({"Group": list(GROUPS), "Columns": [len(c) for c, _ in GROUPS.values()],
+                       "Content": [d for _, d in GROUPS.values()]}),
+         widths=[2.4, 1.2, 7], align=["l", "r", "l"])
+```
+
+## Analytical approach
+
+* **Recoding.** The file is read as it was delivered. The marker `?` becomes a missing value. In the two laboratory columns, the text value `None` is *not* a missing value. It means "test not done". It stays as a category.
+* **Outcome.** The binary outcome `readmit_30` is 1 when `readmitted` is `<30`. The **modelling set** does not include the encounters that ended in death or in discharge to hospice care (@sec-target). Unless the text says otherwise, the descriptive statistics use all encounters.
+* **Rates and uncertainty.** Each group rate has a 95% Wilson confidence interval. As a rough guide, a group is different from the overall rate when its interval does not include the overall rate. The figures do not show groups with fewer than 100 encounters.
+* **Information in a variable.** Two measures are used. The first measure is the area under the ROC curve (AUC) of one numeric variable for the 30-day outcome. The second measure is the *mutual information* between a variable and the outcome. The report gives mutual information as a percentage of the entropy of the outcome. Mutual information is too high for variables with many levels. To correct this, a **noise floor** is computed. The calculation is repeated after a random permutation of the outcome (mean of five permutations). A variable is clearly informative when it is more than three times its noise floor plus 0.02 percentage points. For this ranking, ten quantile bins replace each numeric variable. The visit counts become 0, 1, 2 and 3 or more. The diagnoses become disease families. Missing values form their own level.
+* **Leakage and splitting.** Leakage is found in two ways. First, check how well the variables that come from the other encounters of a patient predict the outcome. Second, simulate a random 80/20 split and a patient-level 80/20 split.
+* **Reproducibility.** All random operations use fixed seeds (@sec-reproducibility).
+
+```{python}
+#| label: tbl-glance
+#| tbl-cap: "Summary of the data."
+md_table(pd.DataFrame({
+    "Item": ["Encounters (rows)", "Unique patients", "Columns", "Encounters that end in death or hospice care (removed)",
+             "Encounters in the modelling set", "Positive rate of the 30-day outcome in the modelling set"],
+    "Value": [f"{len(raw):,}", f"{raw['patient_nbr'].nunique():,}", f"{raw.shape[1]}", f"{int(dead.sum()):,}",
+              f"{len(model_df):,}", f"{rate_model:.1f}%"]}), widths=[7, 3], align=["l", "r"])
+```
+
+# Data quality {#sec-quality}
+
+## Missing values
+
+@fig-missing shows the share of missing values for each column. The count includes the explicit `?` markers. It also includes the hidden "unknown" codes of the coded columns. An example is `admission_type_id = 5`, which `IDS_mapping.csv` defines as *Not Available*.
+
+```{python}
+#| label: fig-missing
+#| fig-cap: "Missing values for each column: explicit '?' markers (red) and hidden 'unknown' codes (orange)."
+#| fig-alt: "Horizontal stacked bar chart of the percentage of missing values for each column. Weight has about 97 percent missing values. Medical specialty has 49 percent. Payer code has 40 percent. Admission type has 10 percent. All other columns have less than 7 percent."
+explicit = df[list(raw.columns)].isna().mean() * 100
+hidden = pd.Series({c: df[c].isin(codes).mean() * 100 for c, codes in UNKNOWN_CODES.items()})
+hidden["gender"] = (df["gender"] == "Unknown/Invalid").mean() * 100
+
+miss = pd.DataFrame({"explicit '?' marker": explicit, "hidden 'unknown' code": hidden}).fillna(0)
+miss = miss[miss.sum(axis=1) > 0]
+miss["total_pct"] = miss.sum(axis=1)
+miss = miss.sort_values("total_pct")
+
+ax = miss[["explicit '?' marker", "hidden 'unknown' code"]].plot.barh(stacked=True, color=[RED, ORANGE], figsize=(6.5, 3.8))
+for row, total in enumerate(miss["total_pct"]):
+    ax.text(total + 1, row, "<0.1%" if total < 0.05 else f"{total:.1f}%", va="center", fontsize=8.5)
+ax.set_xlim(0, 110)
+ax.set_xlabel("% of encounters")
+ax.legend(loc="lower right", frameon=False)
+show()
+```
+
+Three columns have mostly missing values: `weight` (`{python} K["miss_weight"]`%), `medical_specialty` (`{python} K["miss_spec"]`%) and `payer_code` (`{python} K["miss_payer"]`%). `race` is missing for `{python} K["miss_race"]`% of the encounters. The coded columns `admission_type_id`, `admission_source_id` and `discharge_disposition_id` contain the codes "not available", "NULL" or "not mapped". These codes occur in `{python} K["hid_type"]`%, `{python} K["hid_source"]`% and `{python} K["hid_disch"]`% of the encounters, in this order. The value `None` in `A1Cresult` (`{python} K["a1c_none"]`% of the encounters) and in `max_glu_serum` (`{python} K["glu_none"]`%) means that the test was not done. This is information. It is not a missing value.
+
+## Duplicates and repeated patients
+
+No encounter appears twice. The file contains `{python} K["dup_id"]` repeated encounter identifiers and `{python} K["dup_rows"]` rows that are fully identical. When both identifier columns are ignored, the file contains `{python} K["dup_noid"]` identical rows. Repeated *patients* are a different matter. `{python} K["repeat_share"]`% of the rows belong to patients with more than one encounter (up to `{python} K["max_visits"]` encounters). These rows are not duplicates. But the rows are not independent. This affects how the data must be split (@sec-leakage).
+
+## Data-quality log
+
+@tbl-quality lists each issue that was found, its extent and the action to do. The severity is a qualitative judgement. It shows the effect that the issue can have on a prediction model if the issue is ignored. The numbers are computed from the data.
+
+```{python}
+#| label: tbl-quality
+#| tbl-cap: "Data-quality log: issue, extent, severity and the action to do."
+ACTION = {  # wording of the actions for this document (the helper's texts are matched exactly; unknown texts are kept)
+    "Drop; optionally keep a 'weight recorded' flag": "I will remove the column. I can keep a 'weight recorded' indicator.",
+    "Keep as an explicit 'Missing' category (+ missing indicator); do not drop rows":
+        "I will keep an explicit 'Missing' level and a missing indicator. I will not delete rows.",
+    "Impute as 'Missing / Unknown' category": "I will recode these values as an explicit 'Missing / Unknown' level.",
+    "Merge 'Not Available / NULL / Not Mapped' codes into one 'Unknown' level":
+        "I will put the 'Not Available', 'NULL' and 'Not Mapped' codes in one 'Unknown' level.",
+    "Drop these rows or set to unknown": "I will recode these rows as 'Unknown'. They can also be removed (the loss is very small).",
+    "Drop": "I will remove the columns.",
+    "Drop, or pool all rare drugs into one 'other drug' feature": "I will remove the columns, or put all rare drugs in one summary feature.",
+    "Split train/test by patient (GroupKFold) - never by row": "The training data and test data will be split by patient (grouped cross-validation). They will never be split by row.",
+    "Nothing to do": "No action is necessary.",
+    "Remove expired rows (cannot be readmitted) and hospice rows (normally excluded from readmission measures) from the modelling set":
+        "I will remove both groups from the modelling set. A patient that died cannot be readmitted. By convention, hospice discharges are not included.",
+    "Treat admission_type as unknown for these rows, or drop them": "I will recode `admission_type_id` as unknown for these rows. The rows can also be removed.",
+    "Cap at a high percentile and/or log1p; trees do not need it": "I will cap the values at a high percentile or use log(1 + x), or both. Tree-based models do not need this.",
+    "Group ICD-9 into disease families; keep top specialties + 'Other'":
+        "I will put the ICD-9 codes in disease families. I will keep the most frequent specialties and put the other specialties in 'Other'.",
+    "Treat as categorical (one-hot / target-encode)": "I will treat these columns as categorical variables (one-hot encoding, or target encoding in the training folds only).",
+    "Keep as text; group with icd9_group()": "I will keep the codes as text and put them in disease families with `icd9_group()`.",
+}
+ISSUE = {  # wording of the issue names for this document
+    "Almost entirely missing": "Almost all values are missing",
+    "Large share missing ('?')": "Many values are missing ('?')",
+    "Small share missing ('?')": "Few values are missing ('?')",
+    "Near-constant medication columns": "Almost constant medication columns",
+    "Discharges that are not at risk of readmission: died / hospice": "Discharges with no risk of readmission: died / hospice",
+    "Logical contradiction: 'Newborn' admission aged 10+": "Logical contradiction: 'Newborn' admission, age 10 or more",
+    "High-cardinality categories": "Categories with many levels",
+    "Coded numbers that are categories": "Numeric codes that are categories",
+    "Mixed-type diagnosis codes": "Diagnosis codes of mixed type",
+}
+
+
+def short_cols(text, keep=3):
+    names = [f"`{c.strip()}`" for c in text.split(",")]
+    if len(names) <= keep + 1:
+        return ", ".join(names)
+    return f"{', '.join(names[:keep])}, … ({len(names)} columns)"
+
+
+ql = build_quality_log(raw, df)
+ql["severity"] = pd.Categorical(ql["severity"], ["High", "Medium", "Low", "None"], ordered=True)
+ql = ql.sort_values("severity", kind="stable").reset_index(drop=True)
+md_table(pd.DataFrame({
+    "Issue": ql["issue"].map(lambda t: ISSUE.get(t, t)),
+    "Columns": ql["columns"].map(short_cols),
+    "Extent": (ql["affected"].str.replace(">=", "≥", regex=False).str.replace("skew > 2", "skewness > 2", regex=False)
+               .str.replace(">1 encounter", "more than one encounter", regex=False)
+               .str.replace("columns with a single value", "columns have one value only", regex=False)
+               .str.replace("columns ≥99% 'No'", "columns have 'No' in 99% or more of the rows", regex=False)
+               .str.replace("numeric codes mixed with V.. / E.. codes", "numeric codes and V.. / E.. codes", regex=False)
+               .str.replace("duplicate IDs", "repeated IDs", regex=False)
+               .str.replace("labelled readmitted", "labelled as readmitted", regex=False)),
+    "Severity": ql["severity"].astype(str),
+    "Action to take": ql["recommended_action"].map(lambda a: ACTION.get(a, a)),
+}), widths=[2.3, 2.3, 2.6, 1.1, 3.7])
+```
+
+# The outcome: readmission {#sec-target}
+
+The column `readmitted` has three values. `NO` means no readmission. `>30` means a readmission after more than 30 days. `<30` means a readmission within 30 days. The 30-day window is the usual period in readmission research and quality reporting. A hospital can still take action in this period. The analysis therefore uses the binary outcome `readmit_30` (1 for `<30`, otherwise 0). The outcome is defined on the modelling set. The modelling set does not include patients that died or went to hospice care. A patient that died cannot be readmitted (`{python} K["n_expired"]` encounters, none of them labelled as readmitted). By convention, discharges to hospice care (`{python} K["n_hospice"]` encounters) are removed. End-of-life care is not comparable with an ordinary discharge. This is a modelling choice. It is not a correction of a data error.
+
+```{python}
+#| label: fig-target
+#| fig-cap: "Distribution of the readmission label for all encounters: the three original classes (left) and the binary 30-day outcome (right)."
+#| fig-alt: "Two bar charts. Left: 54 percent of the encounters have no readmission. 35 percent have a readmission after more than 30 days. 11 percent have a readmission within 30 days. Right: 89 percent of the encounters have no readmission within 30 days. 11 percent have a readmission within 30 days."
+from matplotlib.ticker import StrMethodFormatter
+
+order = ["NO", ">30", "<30"]
+counts = df["readmitted"].value_counts().reindex(order)
+binary = df["readmit_30"].value_counts().reindex([0, 1])
+
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.2))
+axes[0].bar(order, counts.values, color=[GREY, BLUE, RED])
+axes[1].bar(["Not within\n30 days", "Within\n30 days"], binary.values, color=[GREY, RED])
+for ax, vals, title in zip(axes, [counts, binary], ["Original label (3 classes)", "Binary outcome (30 days)"]):
+    for x, v in enumerate(vals.values):
+        ax.text(x, v, f"{v:,}\n({v / len(df) * 100:.1f}%)", ha="center", va="bottom", fontsize=8.5)
+    ax.set_ylim(0, vals.max() * 1.25)
+    ax.yaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
+    ax.set_title(title)
+axes[0].set_ylabel("encounters")
+plt.tight_layout()
+show()
+```
+
+```{python}
+#| label: tbl-imbalance
+#| tbl-cap: "Class imbalance of the 30-day outcome, before and after removal of the encounters that ended in death or hospice care."
+md_table(pd.DataFrame({
+    "Measure": ["Encounters", "Positives (readmitted within 30 days)", "Positive rate", "Negatives per positive",
+                "Accuracy of 'always predict no'"],
+    "All encounters": [f"{len(df):,}", f"{int(df['readmit_30'].sum()):,}", f"{rate_all:.1f}%", f"{(100 - rate_all) / rate_all:.1f}",
+                       f"{100 - rate_all:.1f}%"],
+    "Modelling set": [f"{len(model_df):,}", f"{int(y.sum()):,}", f"{rate_model:.1f}%", f"{(100 - rate_model) / rate_model:.1f}",
+                      f"{100 - rate_model:.1f}%"],
+}), widths=[5, 2.5, 2.5], align=["l", "r", "r"])
+```
+
+Only about one encounter in `{python} K["one_in"]` is positive. To judge a model, use these measures: the area under the ROC curve (ROC-AUC), and the area under the precision–recall curve (PR-AUC). For a useless model, the PR-AUC is equal to the positive rate (`{python} K["rate_model"]`%). Also use recall and precision at a chosen threshold, and calibration. Accuracy gives no useful information here. @sec-actions explains how to handle the imbalance.
+
+# Associations with 30-day readmission {#sec-signal}
+
+Each bar shows the percentage of encounters with a readmission within 30 days for one group. The whiskers show 95% confidence intervals. The dashed red line shows the overall rate of `{python} K["rate_all"]`%. The figures in this section use all encounters. This includes the encounters that ended in death or hospice care. The information ranking at the end of this section uses the modelling set. All associations are descriptive. They must not be read as causal effects.
+
+## Demographics
+
+```{python}
+#| label: fig-demographics
+#| fig-cap: "30-day readmission rate by age group, gender and race (95% confidence intervals; dashed line = overall rate)."
+#| fig-alt: "Three bar charts of the 30-day readmission rate. Most age, gender and race groups are between about 9 and 12 percent. The age group 20 to 29 years is higher, at about 14 percent. The groups under 20 years are lower, but they have few encounters and wide intervals."
+fig, axes = plt.subplots(1, 3, figsize=(8.5, 3.6), sharey=True, gridspec_kw={"width_ratios": [1.7, 0.7, 1.3]})
+g_age = rate_by(df, df["age"], axes[0], "Age group (years)", order=AGE_ORDER, rotate=45)
+g_gen = rate_by(df, df["gender"], axes[1], "Gender")
+race = df["race"].map({"AfricanAmerican": "African American"}).fillna(df["race"]).fillna("Not recorded")
+g_race = rate_by(df, race, axes[2], "Race", rotate=30)
+for ax in axes[1:]:
+    ax.set_ylabel("")
+plt.tight_layout()
+show()
+```
+
+```{python}
+#| include: false
+def band_name(label):
+    lo, hi = (int(v) for v in label.strip("[)").split("-"))
+    return f"{lo}–{hi - 1} years"
+
+
+RACE_NAME = {"Not recorded": "race not recorded"}
+big = g_age[g_age["n"] >= 1000]
+race_sorted = g_race.sort_values("rate")
+young = g_age.iloc[:2]
+K.update({
+    "f_rate": f"{g_gen.loc['Female', 'rate']:.1f}", "m_rate": f"{g_gen.loc['Male', 'rate']:.1f}",
+    "race_lo": f"{race_sorted['rate'].iloc[0]:.1f}% ({RACE_NAME.get(race_sorted.index[0], race_sorted.index[0])})",
+    "race_hi": f"{race_sorted['rate'].iloc[-1]:.1f}% ({RACE_NAME.get(race_sorted.index[-1], race_sorted.index[-1])})",
+    "age_hi": f"{big['rate'].max():.1f}% ({band_name(big['rate'].idxmax())}, n = {int(big.loc[big['rate'].idxmax(), 'n']):,})",
+    "age_lo": f"{big['rate'].min():.1f}% ({band_name(big['rate'].idxmin())})",
+    "young_rates": f"{young['rate'].iloc[0]:.1f}% and {young['rate'].iloc[1]:.1f}%",
+    "young_n": f"{int(young['n'].iloc[0]):,} and {int(young['n'].iloc[1]):,}",
+})
+```
+
+The rate is almost the same for women (`{python} K["f_rate"]`%) and men (`{python} K["m_rate"]`%). The rate changes only a little with race, from `{python} K["race_lo"]` to `{python} K["race_hi"]`. Of the age bands with 1,000 encounters or more, the highest rate is `{python} K["age_hi"]`. The lowest rate is `{python} K["age_lo"]`. The two youngest bands have the lowest rates (`{python} K["young_rates"]`). But these bands have few encounters (`{python} K["young_n"]`) and wide intervals. Demographics therefore explain little of the variation in readmission.
+
+## Prior hospital use
+
+```{python}
+#| label: fig-prior-inpatient
+#| fig-cap: "30-day readmission rate by the number of inpatient visits (left) and emergency visits (right) in the year before the encounter."
+#| fig-alt: "Two bar charts. The readmission rate increases with the number of prior inpatient visits. It is about 8 percent with no prior visit and about 36 percent with five or more. Prior emergency visits show a similar increase. The rate is about 10 percent with no prior visit and about 28 percent with four or more."
+fig, axes = plt.subplots(1, 2, figsize=(7.5, 3.4), sharey=True)
+g_inp = rate_by(df, capped(df["number_inpatient"], 5), axes[0], "Inpatient visits, previous year", order=capped_order(5))
+g_em = rate_by(df, capped(df["number_emergency"], 4), axes[1], "Emergency visits, previous year", order=capped_order(4))
+for ax in axes:
+    ax.set_xlabel("number of visits")
+axes[1].set_ylabel("")
+plt.tight_layout()
+show()
+```
+
+```{python}
+#| include: false
+K.update({
+    "inp_none_share": f"{(df['number_inpatient'] == 0).mean() * 100:.1f}",
+    "inp_rate0": f"{g_inp.loc['0', 'rate']:.1f}", "inp_rate5": f"{g_inp.loc['5+', 'rate']:.1f}", "inp_n5": f"{int(g_inp.loc['5+', 'n']):,}",
+    "em_rate0": f"{g_em.loc['0', 'rate']:.1f}", "em_rate4": f"{g_em.loc['4+', 'rate']:.1f}", "em_n4": f"{int(g_em.loc['4+', 'n']):,}",
+})
+```
+
+Prior hospital use is the strongest signal in the data. The rate increases at each step. It is `{python} K["inp_rate0"]`% for patients with no prior inpatient visit (`{python} K["inp_none_share"]`% of the encounters). It is `{python} K["inp_rate5"]`% for patients with five or more prior inpatient visits (n = `{python} K["inp_n5"]`). Prior emergency visits show the same trend. The rate is `{python} K["em_rate0"]`% with no visit and `{python} K["em_rate4"]`% with four or more visits (n = `{python} K["em_n4"]`). A high number of previous visits probably shows that the patient is sicker or less stable. The visits themselves probably are not the cause.
+
+## Discharge destination
+
+```{python}
+#| label: fig-discharge
+#| fig-cap: "30-day readmission rate by discharge destination (the ten most frequent destinations). The red bar shows patients that died."
+#| fig-alt: "Horizontal bar chart. Patients that go to a rehabilitation facility or to another type of inpatient institution have the highest readmission rates, about 28 and 21 percent. Patients that go home have about 9 percent. Patients that died have 0 percent."
+DISCHARGE_LABEL = {1: "Home", 2: "Short-term hospital", 3: "Skilled nursing facility (SNF)", 4: "Intermediate care facility (ICF)",
+                   5: "Other inpatient institution", 6: "Home with home health service", 7: "Left against medical advice",
+                   11: "Expired (died)", 18: "NULL (unknown)", 22: "Rehabilitation facility", 25: "Not mapped (unknown)"}
+disc = df["discharge_disposition_id"].map(lambda c: DISCHARGE_LABEL.get(c, ID_MAPS["discharge_disposition_id"][c]))
+fig, ax = plt.subplots(figsize=(7.5, 3.8))
+g_disc = rate_barh(df, disc, ax, "", top=10, min_n=100, max_label=44,
+                   highlight=lambda name: str(name).startswith(("Expired", "Hospice")))
+show()
+```
+
+```{python}
+#| include: false
+def code_rate(code):
+    sub = df.loc[df["discharge_disposition_id"] == code, "readmit_30"]
+    return f"{sub.mean() * 100:.1f}%"
+
+
+K.update({"d_home": code_rate(1), "d_rehab": code_rate(22), "d_inst": code_rate(5), "d_hosp": code_rate(2), "d_snf": code_rate(3),
+          "d_home_n": f"{int((df['discharge_disposition_id'] == 1).sum()):,}"})
+```
+
+The place where the patient goes after discharge is important. The rate for discharge to home is `{python} K["d_home"]` (n = `{python} K["d_home_n"]`). The rate is much higher after transfer to a rehabilitation facility (`{python} K["d_rehab"]`), to another type of inpatient institution (`{python} K["d_inst"]`), to another short-term hospital (`{python} K["d_hosp"]`) or to a skilled nursing facility (`{python} K["d_snf"]`). A patient that died cannot be readmitted. For this reason, the rate for this group is zero.
+
+## Age and prior inpatient visits
+
+```{python}
+#| label: fig-age-prior
+#| fig-cap: "30-day readmission rate (%) for each combination of age group and number of prior inpatient visits (red = above the overall rate, blue = below the overall rate, blank = fewer than 100 encounters)."
+#| fig-alt: "Heatmap. The rows are age groups. The columns are 0, 1, 2 and 3 or more prior inpatient visits. In each row with enough data, the rates increase from left to right. The increase is larger for younger patients than for older patients."
+fig, ax = plt.subplots(figsize=(5.2, 4.2))
+hm = rate_heatmap(df, df["age"], df["inpatient_band"], ax, "", row_order=AGE_ORDER, col_order=["0", "1", "2", "3+"])
+ax.set_xlabel("inpatient visits in the previous year")
+ax.set_ylabel("age group (years)")
+show()
+```
+
+```{python}
+#| include: false
+K.update({"hm_young0": f"{hm.loc['[20-30)', '0']:.1f}", "hm_young3": f"{hm.loc['[20-30)', '3+']:.1f}",
+          "hm_old0": f"{hm.loc['[80-90)', '0']:.1f}", "hm_old3": f"{hm.loc['[80-90)', '3+']:.1f}"})
+```
+
+The effect of prior inpatient visits depends on age. In each age band with enough data, the rate increases with the number of visits. But the increase is much larger for younger adults. For patients of 20–29 years, the rate increases from `{python} K["hm_young0"]`% to `{python} K["hm_young3"]`%. For patients of 80–89 years, the rate increases from `{python} K["hm_old0"]`% to `{python} K["hm_old3"]`%. During modelling, I will test an interaction between age and prior visits.
+
+## How informative is each variable?
+
+Two measures are used. The first measure is the AUC of each numeric variable alone. It shows how well the variable separates `<30` from the other classes (0.5 means no information).
+
+```{python}
+#| label: fig-numeric-auc
+#| fig-cap: "AUC of each numeric variable alone for the detection of a 30-day readmission (0.5 = no information). `n_active_meds` is the derived number of active diabetes drugs."
+#| fig-alt: "Horizontal bars that start at 0.5. The number of prior inpatient visits has the highest AUC, about 0.61. All other numeric variables are between 0.49 and 0.55."
+num = NUM_COLS + ["n_active_meds"]
+auc_num = pd.Series({c: roc_auc_score(df["readmit_30"], df[c]) for c in num}).sort_values()
+fig, ax = plt.subplots(figsize=(6, 3.2))
+ax.barh(auc_num.index, auc_num.values - 0.5, left=0.5, color=[BLUE if a > 0.5 else ORANGE for a in auc_num.values])
+ax.axvline(0.5, color="#333", lw=1)
+for row, a in enumerate(auc_num.values):
+    ax.text(max(a, 0.5) + 0.004, row, f"{a:.3f}", va="center", fontsize=8.5)
+ax.set_xlim(0.4, 0.7)
+ax.set_xlabel("AUC of the single variable (0.5 = no information)")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+Only the number of prior inpatient visits has an AUC that is clearly above 0.5 (`{python} f"{auc_num.max():.2f}"`). All other numeric variables are between `{python} f"{auc_num.iloc[:-1].min():.2f}"` and `{python} f"{auc_num.iloc[:-1].max():.2f}"`.
+
+The second measure applies to *each* variable, numeric or categorical. It is the mutual information with the outcome. This is the share of the uncertainty of the outcome that goes away when the value of the variable is known. The red marks in @fig-mi-ranking show the noise floor from a permuted outcome. A bar must be clearly longer than its mark to count.
+
+```{python}
+#| label: fig-mi-ranking
+#| fig-cap: "Share of the uncertainty of the 30-day outcome that each variable explains (mutual information; 20 highest values, modelling set). Red marks: noise floor from a permuted outcome. Grey bars are not clearly above the noise."
+#| fig-alt: "Horizontal bars. The number of prior inpatient visits explains about 2.9 percent of the uncertainty of the outcome. The discharge destination explains about 1.6 percent. The number of emergency visits explains about 0.6 percent. All other variables explain less. Almost all of the 20 variables are clearly above their noise floor."
+top = rank.head(20).iloc[::-1]
+fig, ax = plt.subplots(figsize=(7, 5.2))
+ax.barh(top.index, top["info_pct"], color=[BLUE if v else GREY for v in top["clearly_informative"]])
+ax.scatter(top["noise_floor_pct"], np.arange(len(top)), marker="|", s=200, color=RED, zorder=3, label="noise floor (permuted outcome)")
+for row, v in enumerate(top["info_pct"]):
+    ax.text(v + 0.01, row, f"{v:.2f}%", va="center", fontsize=8)
+ax.set_xlabel("% of the outcome's uncertainty explained")
+ax.legend(frameon=False, loc="lower right")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+The best variable explains only `{python} K["mi_top"]`% of the uncertainty of the outcome. A low upper limit for the performance of any model on this problem is therefore likely. A model must be judged by the lift over the `{python} K["rate_model"]`% baseline. Accuracy is not used.
+
+# Information leakage and patient-level splitting {#sec-leakage}
+
+**Leakage** means that a model has information that it does not have at prediction time. It also means that a model has a hidden copy of the answer. In this dataset, the label is related to the timeline of a patient. The data contain no dates. For this reason, `encounter_id` gives the approximate order of the encounters of a patient. This is an assumption. With this order, `{python} K["notlast_any"]`% of the encounters that are *not* the last encounter of their patient have a readmission label (`<30` or `>30`). For the last encounters, the share is `{python} K["last_any"]`%. For the 30-day outcome, the shares are `{python} K["notlast_30"]`% and `{python} K["last_30"]`%. This agrees with the idea that a later encounter of the same patient is the readmission.
+
+```{python}
+#| label: fig-leakage-auc
+#| fig-cap: "AUC for the detection of a readmission. Features that come from the other encounters of the patient (history) are compared with ordinary clinical variables. AUC 0.5 = no information."
+#| fig-alt: "Grouped horizontal bars. The two history features have an AUC of about 0.73 to 0.81. This is much higher than the three clinical variables, which have an AUC of about 0.54 to 0.61."
+r = leak.iloc[::-1]
+pos = np.arange(len(r))
+fig, ax = plt.subplots(figsize=(7.5, 3.2))
+ax.barh(pos + 0.2, r["auc_30d"], height=0.38, color=RED, label="outcome: readmitted within 30 days")
+ax.barh(pos - 0.2, r["auc_any"], height=0.38, color=BLUE, label="outcome: readmitted at any time")
+ax.set_yticks(pos)
+ax.set_yticklabels(r.index)
+ax.axvline(0.5, color="#333", lw=1)
+ax.set_xlim(0.45, 1.0)
+ax.set_xlabel("AUC (0.5 = no information)")
+ax.legend(frameon=False, loc="lower right")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+Some features come from the *other* encounters of a patient. Examples are the number of encounters, whether the encounter is the last one, and the mean outcome of the patient. These features predict readmission better than the clinical variables that were examined. But they are not available when a new patient is discharged. For this reason, these features are not used in any model. The identifiers `encounter_id` and `patient_nbr` are also not used in any model.
+
+The same patient appears in more than one row. A random split of the rows therefore tests the model on patients that it has already seen:
+
+```{python}
+#| label: fig-overlap
+#| fig-cap: "Share of test rows with a patient that is also in the training set: random split of the rows compared with split by patient."
+#| fig-alt: "Two horizontal bars. A random 80/20 split of the rows gives about 42 percent of test rows from patients that are in the training set. A split by patient gives 0 percent."
+labels = ["Random split of rows (80/20)", "Split by patient (grouped)"]
+vals = [overlap_random, overlap_group]
+fig, ax = plt.subplots(figsize=(6, 2.2))
+ax.barh(labels[::-1], vals[::-1], color=[BLUE, RED])
+for row, v in enumerate(vals[::-1]):
+    ax.text(v + 0.6, row, f"{v:.1f}%", va="center", fontsize=9)
+ax.set_xlim(0, 60)
+ax.set_xlabel("% of test rows with a patient that is also in the training set")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+The data must be split at the level of the patient, and the split must be stratified by the outcome. @tbl-folds shows the result of such a grouped five-fold split. A patient is never in a training fold and a test fold at the same time. Each fold has the same positive rate.
+
+```{python}
+#| label: tbl-folds
+#| tbl-cap: "Grouped five-fold split with outcome stratification (StratifiedGroupKFold) of the modelling set, without the three rows with invalid gender. The table shows the size of each fold, the positive rate and the patients that are in both the training part and the test part."
+mdf = model_df[model_df["gender"] != "Unknown/Invalid"].reset_index(drop=True)
+yy, groups = mdf["readmit_30"].to_numpy(), mdf["patient_nbr"].to_numpy()
+rows = []
+for k, (tr_idx, te_idx) in enumerate(StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42).split(mdf, yy, groups), 1):
+    shared = len(set(groups[tr_idx]) & set(groups[te_idx]))
+    assert shared == 0, "a patient appears in both training and test data!"
+    rows.append({"Fold": k, "Training rows": f"{len(tr_idx):,}", "Test rows": f"{len(te_idx):,}",
+                 "Test patients": f"{len(set(groups[te_idx])):,}", "Positive rate in test part": f"{yy[te_idx].mean() * 100:.2f}%",
+                 "Shared patients": shared})
+md_table(pd.DataFrame(rows), align=["c", "r", "r", "r", "r", "r"])
+```
+
+# Actions to do before modelling {#sec-actions}
+
+The findings above give the actions that follow. They are the starting point for the feature-engineering stage and the modelling stage.
+
+## Analysis set, outcome and prediction time
+
+* **Analysis set.** I will remove the `{python} K["n_dead"]` encounters that ended in death or hospice care. `{python} K["n_mod"]` encounters remain. `{python} K["rate_model"]`% of them are positive. The three `Unknown/Invalid` gender rows will be recoded as 'Unknown'. They can also be removed (the loss is very small).
+* **Outcome and grouping key.** `readmit_30` is the outcome. `patient_nbr` is used only as the grouping key for the split. It is never used as a predictor.
+* **Prediction time.** The model will predict **at discharge**. It can use each column that is recorded up to discharge. It will not use the outcome, the identifiers or the patient-history aggregates (@sec-leakage). A model that predicts at admission can use only the columns that are known at admission. An example is the prior-visit counts, which are the strongest signal found above. The columns that describe the stay, the diagnoses and the treatment are not available at admission.
+
+## Encoding and transformation
+
+```{python}
+#| label: tbl-encoding
+#| tbl-cap: "Encoding and transformation, by type of variable."
+used = [m for m in MED_COLS if (df[m] == "No").mean() < 0.95]              # prescribed in at least 5% of the encounters
+constant = [m for m in MED_COLS if df[m].nunique() == 1]
+other_meds = [m for m in MED_COLS if m not in used and m not in constant]
+md_table(pd.DataFrame([
+    ("Identifiers", "`encounter_id`, `patient_nbr`", "Not used as predictors. `patient_nbr` stays only as the grouping key."),
+    ("Outcome", "`readmitted`", "I will replace it with the binary outcome `readmit_30` on the modelling set."),
+    ("Binary", "`change`, `diabetesMed`", "I will encode these columns as 0/1. `diabetesMed` can be calculated from the drug columns."),
+    ("Ordinal", "`age`", "I will encode it as an integer 0–9 (index of the ten-year band) or as the band midpoint. For linear models, I will also use one-hot encoding."),
+    ("Laboratory results", "`A1Cresult`, `max_glu_serum`",
+     "I will keep `None` as its own level ('not measured'). I will use one-hot encoding, or an ordinal code and a 'measured' indicator. I will not impute."),
+    ("Medication", f"{len(MED_COLS)} drug columns",
+     f"I will keep the {len(used)} drugs that are prescribed in 5% or more of the encounters ({', '.join(f'`{m}`' for m in used)}). "
+     f"They get four levels (No / Steady / Up / Down) or 'prescribed' and 'changed' indicators. I will remove the {len(constant)} constant columns "
+     f"({', '.join(f'`{m}`' for m in constant)}). For the other {len(other_meds)} drugs, I will use the number of active drugs `n_active_meds`."),
+    ("Nominal, limited number of levels", "`gender`, `race`, `payer_code`, admission type, admission source, discharge destination",
+     f"I will put the 'unknown' codes in one level. I will put rare levels together (for example, the {df['discharge_disposition_id'].nunique()} discharge codes "
+     "go in groups by destination). Then I will use one-hot encoding."),
+    ("Nominal, many levels",
+     f"`medical_specialty` ({df['medical_specialty'].nunique()} levels), `diag_1`–`diag_3` ({df['diag_1'].nunique()} / {df['diag_2'].nunique()} / {df['diag_3'].nunique()} codes)",
+     "Specialty: I will keep the most frequent levels, put the other levels in 'Other' and keep 'Missing' separate. Diagnoses: I will put the codes in disease families (see below). "
+     "Target encoding is used in the training folds only."),
+    ("Skewed counts", "`number_outpatient`, `number_emergency`, `number_inpatient`",
+     "I will cap the values at the 99.5th percentile. Then I will make bins (0 / 1 / 2 / 3 or more) or use log(1 + x). Tree-based models do not need this."),
+], columns=["Type", "Variables", "Action to take"]), widths=[2.1, 3.3, 6.2])
+```
+
+## Missing data
+
+```{python}
+#| label: tbl-missing-plan
+#| tbl-cap: "Treatment of missing and unknown values."
+spec_by_source = (df.groupby("admission_source_id")["medical_specialty"].apply(lambda s: s.isna().mean() * 100)
+                  [df["admission_source_id"].value_counts().loc[lambda s: s >= 1000].index])
+n_d2, n_d3 = int(df["diag_2"].isna().sum()), int(df["diag_3"].isna().sum())
+d2_expl = int((df["diag_2"].isna() & (df["number_diagnoses"] < 2)).sum())
+d3_expl = int((df["diag_3"].isna() & (df["number_diagnoses"] < 3)).sum())
+md_table(pd.DataFrame([
+    ("`weight`", f"{miss_pct['weight']:.1f}%", "I will remove the column. I can keep a 'weight recorded' indicator.",
+     "There is too little information for a reliable imputation."),
+    ("`medical_specialty`", f"{miss_pct['medical_specialty']:.1f}%", "I will use an explicit 'Missing' level (with indicator).",
+     f"The missing values are not random. The share of missing values is between {spec_by_source.min():.0f}% and {spec_by_source.max():.0f}%, "
+     "depending on the admission source (sources with 1,000 encounters or more)."),
+    ("`payer_code`", f"{miss_pct['payer_code']:.1f}%", "I will use an explicit 'Missing' level (with indicator).",
+     "The missing values depend on the patient group. For example, the payer is missing for almost all encounters with an 'unknown' discharge destination."),
+    ("`race`", f"{miss_pct['race']:.1f}%", "I will use the level 'Unknown'. I will not impute.", "An imputed race is not accurate and is ethically questionable."),
+    ("`diag_1`, `diag_2`, `diag_3`", f"{miss_pct['diag_1']:.2f}% / {miss_pct['diag_2']:.2f}% / {miss_pct['diag_3']:.2f}%",
+     "I will use the group 'Missing'.",
+     f"A missing secondary diagnosis usually means that no more diagnosis was recorded. {d2_expl} of {n_d2} missing `diag_2` values and "
+     f"{d3_expl:,} of {n_d3:,} missing `diag_3` values occur when `number_diagnoses` is less than 2 or less than 3, in this order."),
+    ("Admission type, admission source, discharge destination", f"{hidden_pct['admission_type_id']:.1f}% / {hidden_pct['admission_source_id']:.1f}% / {hidden_pct['discharge_disposition_id']:.1f}% 'unknown'",
+     "I will put the codes in one 'Unknown' level for each column.", "Several codes have the same meaning (not available, NULL, not mapped)."),
+    ("`A1Cresult`, `max_glu_serum` = `None`", f"{K['a1c_none']}% / {K['glu_none']}%", "I will keep this value as the level 'not measured'.",
+     "Nobody ordered the test. This is information. It is not a missing value."),
+], columns=["Column", "Missing", "Action to take", "Reason"]), widths=[2.4, 1.8, 3, 5.2])
+```
+
+All imputers and encoders will be fitted on the training folds only. The outcome will never be used to impute. I will **not** delete the rows with a missing payer, specialty or race, because this removes `{python} f"{df[['payer_code', 'medical_specialty', 'race']].isna().any(axis=1).mean() * 100:.0f}"`% of the encounters.
+
+## Outliers
+
+The extreme values of the count variables are rare, but they are possible. Examples are up to `{python} int(df['number_emergency'].max())` emergency visits in the previous year and `{python} int(df['num_medications'].max())` different medications during one stay. I will cap these values at the 99.5th percentile. I will not delete them.
+
+```{python}
+#| label: tbl-outlier-plan
+#| tbl-cap: "Outlier treatment: the values are capped at the 99.5th percentile (p99.5). They are not deleted."
+caps = df[NUM_COLS].quantile(0.995)
+rows = []
+for c in NUM_COLS:
+    cap, n_above = caps[c], int((df[c] > caps[c]).sum())
+    sk0, sk1 = df[c].skew(), df[c].clip(upper=cap).skew()
+    act = ("Bounded variable: no treatment is necessary." if n_above == 0
+           else ("I will cap at p99.5. Then I will make bins (0 / 1 / 2 / 3 or more) or use log(1 + x)." if sk0 > 2 else "I will cap at p99.5."))
+    rows.append({"Variable": f"`{c}`", "Cap (p99.5)": f"{cap:g}", "Maximum": f"{df[c].max():g}", "Rows capped": f"{n_above:,}",
+                 "Skewness before": f"{sk0:.2f}", "Skewness after": f"{sk1:.2f}", "Action to take": act})
+md_table(pd.DataFrame(rows), widths=[2.6, 1.2, 1.2, 1.2, 1.4, 1.4, 4], align=["l", "r", "r", "r", "r", "r", "l"])
+```
+
+## Diagnosis codes
+
+The three diagnosis columns contain `{python} f"{df['diag_1'].nunique()}"`, `{python} f"{df['diag_2'].nunique()}"` and `{python} f"{df['diag_3'].nunique()}"` different ICD-9 codes. The raw codes will never be one-hot encoded. I will put the codes in nine disease groups, as @strack2014 do: circulatory, respiratory, digestive, genitourinary, musculoskeletal, injury, neoplasms, diabetes and other. I will add the level 'Missing'. The function `icd9_group()` in `src/eda_helpers.py` does this. I will also create these summary features: the group of the primary diagnosis, an indicator for a diabetes code in any of the three diagnoses, and the number of circulatory diagnoses.
+
+## Validation design and metrics
+
+* **Splitting.** I will split the data by patient and stratify the split by the outcome (`StratifiedGroupKFold`, or `GroupShuffleSplit` for a final hold-out set). An assertion will make sure that no patient is in both the training data and the test data (@tbl-folds).
+* **No information from the test data.** Each imputer, encoder, scaler, target encoder, resampling step and feature-selection step will be fitted in the training folds only. For example, I will use a scikit-learn `Pipeline`.
+* **Hold-out set.** I will not touch the final hold-out set until the end. I will report confidence intervals from bootstrapping of *patients*, not rows.
+* **Metrics and imbalance.** I will report ROC-AUC, PR-AUC against the baseline of `{python} K["rate_model"]`%, recall and precision at a chosen threshold, and calibration. To handle the imbalance, I will use class weights (or `scale_pos_weight`). I will tune the decision threshold on the validation folds. Resampling will be used in the training folds only, and only if the weights are not sufficient.
+* **Subgroups.** I will report the performance for age, gender and race groups with confidence intervals. Small groups do not give enough data to claim parity.
+
+# Limitations and risks {#sec-limitations}
+
+@tbl-limitations lists the main limitations of the data and of this analysis. It also shows how to handle each limitation.
+
+| Area | Risk | Mitigation |
+|:-----|:-----|:-----------|
+| **Weak signal** | The best single variables are weak (AUC about 0.6). A realistic model AUC is low. | Expectations are low. PR-AUC and lift against the baseline are reported. Accuracy is not reported. |
+| **Class imbalance** | About one positive in nine. | Class weights, threshold tuning and stratified grouped cross-validation are used. |
+| **Leakage** | Patient-history aggregates and identifiers predict the label better than clinical data. | These variables are not used. The data are split by patient. |
+| **Label noise** | A readmission to a hospital outside the database is not visible. `NO` can be wrong. | This caveat is stated. Absolute rates are not over-interpreted. |
+| **Missing data** | Weight, specialty and payer are mostly missing. The missing values are different between groups. | Explicit categories and indicators are used. Rows are not deleted. |
+| **Confounding** | Treatment variables (insulin, medication change, HbA1c measurement) relate to readmission mainly through *which patients* get the treatment. | Feature importances are not read as causal effects. |
+| **Fairness** | Hispanic, Asian and "other" patients form small groups. Race-by-age cells are very small. | Subgroup metrics are reported with confidence intervals. Parity is not claimed. |
+| **Temporal validity** | The data are from 1999–2008. They use ICD-9 coding and older drug classes. They are from before readmission penalties. | This is a historical study. The results describe these historical data only. |
+| **No dates, no hospital identifiers** | Temporal validation and hospital-level validation are not possible. `encounter_id` gives only the approximate order of encounters. | Patient-level cross-validation is the strongest check that is available. |
+| **Multiple comparisons** | Subgroup scans and many tests give chance findings. | The findings are treated as hypotheses. They are confirmed on held-out data. |
+
+: Limitations and how to handle them {#tbl-limitations}
+
+# Reproducibility {#sec-reproducibility}
+
+To reproduce a result, the same software and the same data are necessary. The document computes @tbl-env when it is rendered. The SHA-256 fingerprints identify the data files that were used.
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the raw data files that this render used."
+import hashlib
+import importlib.metadata as md
+import platform
+
+pkgs = ["numpy", "pandas", "scipy", "matplotlib", "seaborn", "scikit-learn"]
+files = [ROOT / "Data_raw" / "diabetic_data.csv", ROOT / "Data_raw" / "IDS_mapping.csv"]
+md_table(pd.DataFrame({
+    "Component": ["python"] + pkgs + [f.name for f in files],
+    "Version / SHA-256": [f"{sys.version.split()[0]} ({platform.system()})"] + [md.version(p) for p in pkgs]
+                         + [hashlib.sha256(f.read_bytes()).hexdigest()[:20] + "…" for f in files]}), widths=[4, 6])
+```
+
+All random operations use fixed seeds (permutations for the noise floor: 0–4; random split: 0–4; grouped split: 0; stratified grouped folds: 42). `requirements.lock.txt` gives the exact package versions. The document is rendered from the project folder with the virtual environment active:
+
+```powershell
+python render_report.py          # renders reports/01_eda_report.qmd -> reports/01_eda_report.html
+```
+
+The eight notebooks in `notebooks/01_eda/` contain the complete analysis with all figures and tables. This report is the short version.
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

@@ -1,0 +1,3 @@
+item,metric,estimate,lo,hi,boot_sd,comparison,interval_excludes_zero
+lightgbm minus trivial,roc_auc,0.13328579474653934,0.12417264785501152,0.14241128595751126,0.0046648071891634,LightGBM against Trivial (training rate),True
+lightgbm minus linear,roc_auc,0.015022407583691777,0.010164897152633462,0.019647824799774005,0.002394382499848494,"LightGBM against Logistic regression, C 10",True

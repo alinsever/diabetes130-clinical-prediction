@@ -1,0 +1,6 @@
+group,columns,worsening,sd_over_repeats,worsening_as_share_of_the_gain_over_trivial
+Payer and specialty,"payer_code, medical_specialty",0.09006580226975908,0.0029945924907910414,0.6757344429766966
+Demographics,"age, gender, race",0.01983538842978738,0.001560291607125396,0.14881847287257438
+Admission type and source,"admission_type_id, admission_source_id",0.018345871206719922,0.0013586801984171774,0.13764310924211418
+Prior visits,"number_outpatient, number_emergency, number_inpatient",0.016067743618523412,0.0018108578889022683,0.120551058341051
+Weight,weight,0.012937212548627963,0.0009499558047947563,0.0970637011485717

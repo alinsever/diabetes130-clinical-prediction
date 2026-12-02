@@ -1,0 +1,3 @@
+holder,challenger,gain_days,se,folds_better,replaces
+Trivial (median),"Ridge on log days, alpha 1",0.06048090035052649,0.0021032509792338196,5,True
+"Ridge on log days, alpha 1",LightGBM,0.022970234079068064,0.000897257849774664,5,True

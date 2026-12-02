@@ -1,0 +1,11 @@
+column,mean drop in AP,group,direction on the test split
+number_inpatient,0.07415443464453877,Prior visits,"higher value, higher predicted risk (rank correlation +0.65)"
+discharge_disposition_id,0.05007490493488671,Discharge destination,highest: 22 (0.254); lowest: 1 (0.094)
+payer_code,0.00855625729224277,Payer and specialty,highest: MC (0.120); lowest: CP (0.090)
+diag_1,0.0056931470174678474,Diagnosis codes,highest: 820 (0.163); lowest: 786 (0.074)
+medical_specialty,0.00554122026971407,Payer and specialty,highest: Nephrology (0.173); lowest: Cardiology (0.083)
+diag_3,0.003500759116280161,Diagnosis codes,highest: 403 (0.161); lowest: Missing (0.065)
+number_diagnoses,0.0032745936940964506,Stay and clinical activity,"higher value, higher predicted risk (rank correlation +0.37)"
+number_emergency,0.0030085657239786955,Prior visits,"higher value, higher predicted risk (rank correlation +0.27)"
+admission_type_id,0.0026802906588675513,Admission type and source,highest: 1 (0.117); lowest: 3 (0.104)
+diabetesMed,0.0026086865728176035,Diabetes medication,highest: Yes (0.116); lowest: No (0.101)

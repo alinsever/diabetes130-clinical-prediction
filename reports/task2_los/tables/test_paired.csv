@@ -1,0 +1,3 @@
+item,metric,estimate,lo,hi,boot_sd,comparison,interval_excludes_zero
+lightgbm minus trivial,mae,0.06991070096563323,0.05918697655830577,0.08042669714177522,0.005553294648496216,LightGBM against Trivial (median),True
+lightgbm minus linear,mae,0.02444662154430377,0.01880231983367621,0.03020936990202365,0.00291874824151017,"LightGBM against Ridge on log days, alpha 1",True

@@ -1,0 +1,458 @@
+---
+title: "Interpretation and Limitations of the Final Model"
+subtitle: "Phase 14: what the locked model uses, which readmissions it misses, how it performs in subgroups, the limitations of the modelling stage and the saved final pipeline"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+  - id: breiman2001
+    type: article-journal
+    author:
+      - {family: Breiman, given: Leo}
+    issued: {year: 2001}
+    title: "Random forests"
+    container-title: Machine Learning
+    volume: 45
+    issue: 1
+    page: 5-32
+    DOI: 10.1023/A:1010933404324
+  - id: vancalster2019
+    type: article-journal
+    author:
+      - {family: Van Calster, given: Ben}
+      - {family: McLernon, given: David J.}
+      - {family: van Smeden, given: Maarten}
+      - {family: Wynants, given: Laure}
+      - {family: Steyerberg, given: Ewout W.}
+    issued: {year: 2019}
+    title: "Calibration: the Achilles heel of predictive analytics"
+    container-title: BMC Medicine
+    volume: 17
+    page: "230"
+    DOI: 10.1186/s12916-019-1466-7
+  - id: efron1993
+    type: book
+    author:
+      - {family: Efron, given: Bradley}
+      - {family: Tibshirani, given: Robert J.}
+    issued: {year: 1993}
+    title: "An Introduction to the Bootstrap"
+    publisher: Chapman and Hall
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project and load the shared code"
+import json
+import sys
+from pathlib import Path
+
+# Walk up from the current folder to the project root (the folder that contains src/features.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, colours, show
+import modeling as M               # metrics, calibration, thresholds, lock (src/modeling.py)
+from report_helpers import env_table, md_table, num, report_style, revision_table, sign, table
+from sklearn.metrics import roc_auc_score
+
+report_style()
+PROC = ROOT / "data" / "processed"
+K = {}                             # key numbers as text, filled below and used in the running text
+```
+
+```{python}
+#| label: data-checks
+#| code-summary: "Read the lock, the saved test predictions, the saved pipeline and the result tables; recompute what is cheap and compare it with the tables"
+# This document does not fit a model. It reads the test predictions of Phase 13 and the tables that the notebook of this
+# phase saved, and it recomputes the point estimates that are cheap to recompute from the raw file.
+LOCK = M.load_locked_spec()
+LOCK_SHA = M.file_sha256(M.LOCK_FILE)
+REC = json.loads((M.MODEL_DIR / "test_unsealed.json").read_text(encoding="utf-8"))
+PRED_FILE = PROC / "model_test_predictions.csv.gz"
+assert REC["lock_sha256"] == LOCK_SHA and REC["predictions_sha256"] == M.file_sha256(PRED_FILE)
+META = json.loads((M.MODEL_DIR / "final_pipeline.json").read_text(encoding="utf-8"))
+PIPE_FILE = M.MODEL_DIR / "final_pipeline.joblib"
+assert META["lock_sha256"] == LOCK_SHA and META["pipeline_sha256"] == M.file_sha256(PIPE_FILE), "the saved pipeline differs from the one described in its metadata"
+FINAL, THR = LOCK["final"], LOCK["threshold"]["value"]
+SPEC = LOCK["candidates"][FINAL]
+assert META["inputs_in_order"] == SPEC["features"] and META["threshold"] == THR
+
+pred = pd.read_csv(PRED_FILE)
+y, p = pred["y"].to_numpy(), pred["final"].to_numpy()
+flag = p >= THR
+pos = y == 1
+tp, fn = pos & flag, pos & ~flag
+raw = pd.read_csv(ROOT / "Data_raw" / "diabetic_data.csv", usecols=["encounter_id", "age", "gender", "number_inpatient"]).set_index("encounter_id").loc[pred["encounter_id"]]
+
+# --- the saved tables of the notebook ---------------------------------------------------------------------------------
+IMP = table("mod14_group_importance", index_col=0)
+SINGLE = table("mod14_single_importance", index_col=0)
+TOP10 = table("mod14_single_importance_top10", index_col=0)
+PROF = table("mod14_missed_vs_found", index_col=0)
+HYP = table("mod14_hypotheses_step25")
+SUB = table("mod14_subgroups")
+SIZES = table("mod14_subgroup_sizes")
+assert IMP["columns"].sum() == len(SPEC["features"]) == len(SINGLE)
+
+# --- point estimates recomputed from the raw file and the saved predictions -------------------------------------------
+nop = raw["number_inpatient"].to_numpy() == 0
+assert abs(nop[fn].mean() - PROF.loc["no prior inpatient stay", "missed (FN)"]) < 1e-12 and abs(nop[tp].mean() - PROF.loc["no prior inpatient stay", "found (TP)"]) < 1e-12
+BANDS = {"<40": ["[0-10)", "[10-20)", "[20-30)", "[30-40)"], "40-59": ["[40-50)", "[50-60)"], "60-79": ["[60-70)", "[70-80)"], "80+": ["[80-90)", "[90-100)"]}
+S = SUB.set_index(["variable", "group", "metric"])
+for b, ages in BANDS.items():
+    m = raw["age"].isin(ages).to_numpy()
+    assert abs(roc_auc_score(y[m], p[m]) - S.loc[("age band", b, "roc_auc"), "estimate"]) < 1e-12
+    assert abs(y[m].mean() / p[m].mean() - S.loc[("age band", b, "oe"), "estimate"]) < 1e-12
+for gnd in ("Female", "Male"):
+    m = (raw["gender"] == gnd).to_numpy()
+    assert abs(roc_auc_score(y[m], p[m]) - S.loc[("gender", gnd, "roc_auc"), "estimate"]) < 1e-12
+assert ((SIZES["n"] >= 300) & (SIZES["positives"] >= 20) == SIZES["evaluated"]).all()
+PAIR13 = table("mod13_paired").set_index(["item", "metric"]).loc[(f"{FINAL} minus {LOCK['test_analyses']['primary_paired_comparison']['b']}", "ap")]
+FE_TOP2 = list(table("fe08_permutation_importance", index_col=0).index[:2])
+```
+
+```{python}
+#| label: key-numbers
+#| code-summary: "Key numbers: computed once here, then reused in the text; the statements of the text are checked"
+pc = lambda v: f"{v * 100:.0f}"
+g = lambda v, gr, m, f="estimate": float(S.loc[(v, gr, m), f])
+EVAL = [(r.variable, r.group) for r in SIZES.itertuples() if r.evaluated]
+ages = ["<40", "40-59", "60-79", "80+"]
+roc_age = {b: g("age band", b, "roc_auc") for b in ages}
+oe_out = [f"{v} {gr}" for v, gr in EVAL if not (g(v, gr, "oe", "lo") <= 1 <= g(v, gr, "oe", "hi"))]
+slope_out = [b for b in ages if not (g("age band", b, "slope", "lo") <= 1 <= g("age band", b, "slope", "hi"))]
+fr = {(v, gr): g(v, gr, "flag_rate") for v, gr in EVAL}
+races = [gr for v, gr in EVAL if v == "race"]
+wide_race = [gr for gr in races if g("race", gr, "roc_auc", "hi") - g("race", gr, "roc_auc", "lo") > 0.1]
+small = SIZES[~SIZES["evaluated"]]
+base_ap = M.score_all(y, p)["ap"]
+rec_none = tp[nop].sum() / pos[nop].sum()
+rec_some = tp[~nop].sum() / pos[~nop].sum()
+revlog = revision_table("14")
+rev_main = revlog[revlog["severity"].isin(["Error", "Inaccuracy", "Omission", "Deviation"])]      # the points that changed a number or a statement, and the deviations
+
+# the statements of the text, checked
+assert list(IMP.index[:2]) == ["Prior visits", "Discharge destination"], "the text names the two most important groups"
+assert set(FE_TOP2) == {"number_inpatient", "discharge_grp"}, "the text says that the feature-engineering stage found the same two variables"
+assert list(SINGLE.index[:2]) == ["number_inpatient", "discharge_disposition_id"], "the text names the two most important single columns"
+assert bool(HYP["supported"].all()), "the text says that both hypotheses of step 25 are supported"
+assert max(roc_age, key=roc_age.get) == "<40" and min(roc_age, key=roc_age.get) == "80+" and g("age band", "<40", "roc_auc", "lo") > g("age band", "80+", "roc_auc", "hi")
+assert not oe_out, "the text says that observed / expected is compatible with 1 in every group"
+assert slope_out == ["60-79"], "the text names the age band whose calibration slope excludes 1"
+assert min(fr, key=fr.get) == ("prior inpatient stays", "none") and max(fr, key=fr.get) == ("prior inpatient stays", "1 or more")
+assert PAIR13["lo"] < 0 < PAIR13["hi"]
+assert IMP.index[-1] == "Weight" and IMP["mean drop in AP"].iloc[-1] < 0.001, "the text says that the weight column adds almost nothing"
+assert set(IMP.index[2:5]) == {"Payer and specialty", "Diagnosis codes", "Stay and clinical activity"} and IMP.index[2] == "Payer and specialty" and IMP.index[4] == "Stay and clinical activity"
+assert IMP.loc["Discharge destination", "mean drop in AP"] > 0.03 and max(IMP.loc[["Diagnosis codes", "Diabetes medication", "Admission type and source"], "mean drop in AP"]) < 0.015
+d_np = PROF.loc["no prior inpatient stay", "missed (FN)"] - PROF.loc["no prior inpatient stay", "found (TP)"]
+d_old = PROF.loc["aged 80 or older", "missed (FN)"] - PROF.loc["aged 80 or older", "found (TP)"]
+assert 0 < d_old < d_np, "the text says that the difference for age is smaller than that for prior stays"
+assert all(roc_age[a] > roc_age[b] for a, b in zip(ages, ages[1:])), "the text says that the ROC-AUC decreases with age"
+oof_age = {b: g("age band", b, "roc_auc", "oof") for b in ages}
+assert max(oof_age, key=oof_age.get) == "<40" and min(oof_age, key=oof_age.get) == "80+", "the text says that the out-of-fold predictions show the same order"
+
+K.update({
+    "n": f"{len(pred):,}", "n_pos": f"{int(pos.sum()):,}", "n_tp": f"{int(tp.sum()):,}", "n_fn": f"{int(fn.sum()):,}", "thr": f"{THR:.3f}",
+    "ap": f"{base_ap:.4f}", "g1": IMP.index[0], "g2": IMP.index[1], "d1": f"{IMP['mean drop in AP'].iloc[0]:.4f}", "d2": f"{IMP['mean drop in AP'].iloc[1]:.4f}",
+    "s1": pc(IMP["share of the AP above no skill"].iloc[0]), "s2": pc(IMP["share of the AP above no skill"].iloc[1]),
+    "d_dx": f"{IMP.loc['Diagnosis codes', 'mean drop in AP']:.4f}", "d_med": f"{IMP.loc['Diabetes medication', 'mean drop in AP']:.4f}",
+    "d_pay": f"{IMP.loc['Payer and specialty', 'mean drop in AP']:.4f}", "d_stay": f"{IMP.loc['Stay and clinical activity', 'mean drop in AP']:.4f}",
+    "rho": f"{IMP[['mean drop in AP', 'mean drop, five folds']].rank(ascending=False).corr(method='spearman').iloc[0, 1]:.2f}",
+    "c1": SINGLE.index[0], "c2": SINGLE.index[1], "c3": SINGLE.index[2], "cd1": f"{SINGLE['mean drop in AP'].iloc[0]:.4f}", "cd2": f"{SINGLE['mean drop in AP'].iloc[1]:.4f}",
+    "cd3": f"{SINGLE['mean drop in AP'].iloc[2]:.4f}", "n_some": str(int((SINGLE["mean drop in AP"] > 0.001).sum())), "n_zero": str(int((SINGLE["mean drop in AP"] <= 0).sum())),
+    "fn_np": pc(PROF.loc["no prior inpatient stay", "missed (FN)"]), "tp_np": pc(PROF.loc["no prior inpatient stay", "found (TP)"]),
+    "fn_old": pc(PROF.loc["aged 80 or older", "missed (FN)"]), "tp_old": pc(PROF.loc["aged 80 or older", "found (TP)"]),
+    "rec_none": pc(rec_none), "rec_some": pc(rec_some), "p_fn": f"{PROF.loc['mean predicted risk', 'missed (FN)']:.3f}", "p_tp": f"{PROF.loc['mean predicted risk', 'found (TP)']:.3f}",
+    "prev": f"{y.mean():.3f}", "inp_fn": f"{PROF.loc['mean number of prior inpatient stays', 'missed (FN)']:.2f}", "inp_tp": f"{PROF.loc['mean number of prior inpatient stays', 'found (TP)']:.2f}",
+    "roc_young": f"{roc_age['<40']:.3f}", "roc_old": f"{roc_age['80+']:.3f}", "roc_old_ci": f"{g('age band', '80+', 'roc_auc', 'lo'):.3f} to {g('age band', '80+', 'roc_auc', 'hi'):.3f}",
+    "roc_young_ci": f"{g('age band', '<40', 'roc_auc', 'lo'):.3f} to {g('age band', '<40', 'roc_auc', 'hi'):.3f}",
+    "rec_young": pc(g("age band", "<40", "recall")), "rec_old": pc(g("age band", "80+", "recall")),
+    "roc_f": f"{g('gender', 'Female', 'roc_auc'):.3f}", "roc_m": f"{g('gender', 'Male', 'roc_auc'):.3f}",
+    "slope_6079": f"{g('age band', '60-79', 'slope'):.2f}", "slope_6079_ci": f"{g('age band', '60-79', 'slope', 'lo'):.2f} to {g('age band', '60-79', 'slope', 'hi'):.2f}",
+    "fr_none": f"{fr[('prior inpatient stays', 'none')] * 100:.1f}", "fr_some": f"{fr[('prior inpatient stays', '1 or more')] * 100:.1f}",
+    "n_race": str(len(races)), "wide_race": " and ".join(f"{gr} (n = {int(SIZES.set_index(['variable', 'group']).loc[('race', gr), 'n']):,})" for gr in wide_race),
+    "small": "; ".join(f"{r.variable} {r.group} (n = {r.n:,}, {r.positives} readmitted)" for r in small.itertuples()),
+    "mb": f"{PIPE_FILE.stat().st_size / 1e6:.1f}", "roc_all": f"{roc_auc_score(y, p):.3f}", "ap_times": f"{base_ap / y.mean():.1f}", "c_lo": sign(PAIR13["lo"]), "c_hi": sign(PAIR13["hi"]), "c_hi_abs": f"{PAIR13['hi']:.4f}",
+    "n_rev": str(len(revlog)), "n_rev_fixed": str(int((revlog["status"] == "Fixed").sum())), "n_rev_ok": str(int((revlog["severity"] == "Check passed").sum())),
+    "n_rev_inacc": str(int((revlog["severity"] == "Inaccuracy").sum())), "n_rev_om": str(int((revlog["severity"] == "Omission").sum())),
+    "n_rev_clar": str(int((revlog["severity"] == "Clarity").sum())), "n_rev_dev": str(int((revlog["severity"] == "Deviation").sum())),
+})
+assert (K["n_rev_inacc"], K["n_rev_clar"]) == ("1", "1"), "the text of the revision section counts one inaccuracy and one point of clarity"
+```
+
+# Summary {.unnumbered}
+
+This report describes Phase 14, the last phase of the modelling stage. It describes the locked model. It does not change it. Phase 13 opened the test split one time and evaluated the locked model on it. This phase uses the same fitted model and the same test predictions. It shows which groups of inputs the model uses, which readmissions it misses and how it performs in subgroups. It also lists the limitations of the modelling stage and saves the final pipeline. The document reads the tables that the notebook of the phase saved and computes the key point estimates again from the raw file and the saved predictions (@sec-origin). The code behind each result is available under "Show code".
+
+* **What the model uses.** The model uses mostly two groups of inputs: the prior visits (average precision decreases by `{python} K["d1"]` when the group is shuffled) and the discharge destination (`{python} K["d2"]`). Each of the other groups gives `{python} K["d_pay"]` or less. The order of the groups is almost the same on the validation folds (@sec-importance).
+* **Missed readmissions.** At the locked threshold, the model misses `{python} K["n_fn"]` of the `{python} K["n_pos"]` readmissions. `{python} K["fn_np"]`% of the missed readmissions had no prior inpatient stay, compared with `{python} K["tp_np"]`% of the found readmissions. The model finds `{python} K["rec_none"]`% of the readmissions of patients without a prior stay and `{python} K["rec_some"]`% of those with one or more (@sec-missed).
+* **Subgroups.** The ROC-AUC is `{python} K["roc_young"]` for patients under 40 and `{python} K["roc_old"]` for patients of 80 and over. The two genders are almost the same. The mean prediction agrees with the observed rate in each group that was large enough to evaluate (@sec-subgroups).
+* **Final pipeline.** The final pipeline is saved with its package versions. Loaded again, it gives the test predictions of Phase 13 (@sec-pipeline).
+* **Revision.** I checked the phase before I wrote this report. No correction changed a number (@sec-revision).
+
+# Scope and methods {#sec-method}
+
+## Position of this phase
+
+The task is to predict, at discharge, if a patient with diabetes is readmitted to hospital within 30 days [@strack2014]. The final model is LightGBM [@ke2017] on the 47 original columns (set A), without class weights and without recalibration. The locked threshold flags each encounter with a predicted probability of `{python} K["thr"]` or more. Phase 13 evaluated this model on the `{python} K["n"]` encounters of the test split. Phase 14 agrees with steps 24 to 28 of the modelling plan (@tbl-steps).
+
+```{python}
+#| label: tbl-steps
+#| tbl-cap: "Steps of Phase 14 and their status."
+md_table(pd.DataFrame([
+    ("24", "Permutation importance by groups of features, with average precision as the score. Single features and their direction as a supplement.", "Changed: groups of original columns, because the final model uses set A. Measured on the test split, repeated on the folds.", "@sec-importance"),
+    ("25", "Profile of the missed readmissions against the found ones, with two hypotheses.", "As planned.", "@sec-missed"),
+    ("26", "Results by subgroup: positive rate, ROC-AUC, observed / expected, and the results at the threshold, with minimum group sizes. Out-of-fold values next to them.", "As planned. Prior inpatient stays added as a subgroup.", "@sec-subgroups"),
+    ("27", "Limitations of the data and of the modelling stage.", "As planned.", "@sec-limitations"),
+    ("28", "Save the final pipeline with the package versions. Apply the criterion for the engineered features.", "As planned.", "@sec-pipeline"),
+], columns=["Step", "Content", "Status", "Section"]), widths=[0.6, 5, 5, 1.4])
+```
+
+## Origin of the numbers {#sec-origin}
+
+The notebook of the phase (`notebooks/03_task1_readmission/mod_14_interpretation_limitations.ipynb`, about seven minutes) fitted the final model again on the whole training split. It checked that this model gives the test predictions of Phase 13. Then it computed the permutation importance, the profile of the missed readmissions and the subgroup results with their bootstrap intervals, and it saved the final pipeline. This document does not fit a model. It reads the tables that the notebook saved. It checks the fingerprints of the saved pipeline and of the test predictions. It computes again, from the raw file and the saved predictions, the shares of the profile, the ROC-AUC and observed / expected of each age band and gender, and the minimum group sizes. The intervals are 95% percentile intervals from a bootstrap over the test patients, with 1,000 replicates [@efron1993].
+
+# What does the model use? {#sec-importance}
+
+Permutation importance measures how much the average precision decreases when the values of some inputs are shuffled across the test encounters [@breiman2001]. The model then cannot use these inputs. I shuffled the inputs in groups. Inputs in one group carry overlapping information, and a group shuffled as a whole shows what the model gets from all of it. I defined the ten groups from the meaning of the columns before I computed the importances (@tbl-groups). Each group was shuffled ten times on the test split. As a check of stability, I repeated the measurement on the five validation folds of the training split, with a model fitted on the other four folds each time.
+
+```{python}
+#| label: tbl-groups
+#| tbl-cap: "Permutation importance of ten groups of original columns: decrease in average precision when the group is shuffled, on the test split (mean and standard deviation over ten shuffles) and on the five validation folds."
+md_table(pd.DataFrame([(gname, int(r["columns"]), f"{r['mean drop in AP']:.4f} ± {r['sd over repeats']:.4f}", f"{r['share of the AP above no skill'] * 100:.0f}%",
+                        f"{r['mean drop, five folds']:.4f} ± {r['sd over folds']:.4f}") for gname, r in IMP.iterrows()],
+                      columns=["Group", "Columns", "Decrease in AP, test", "Share of the AP above no skill", "Decrease in AP, five folds"]),
+         widths=[3.4, 1, 2.4, 2.2, 2.4], align=["l", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-groups
+#| fig-cap: "Decrease in average precision when each group of original columns is shuffled: on the test split (blue; whiskers: standard deviation over ten shuffles) and on the five validation folds (grey; whiskers: standard deviation over the folds)."
+#| fig-alt: "Horizontal bar chart with ten groups. The prior visits have the longest bars, at about 0.08 on the test split and 0.07 on the folds. The discharge destination follows at about 0.05. All other groups are below about 0.015, and the weight column is almost zero."
+t = IMP.iloc[::-1]
+ypos = np.arange(len(t))
+fig, ax = plt.subplots(figsize=(6.8, 3.6))
+ax.barh(ypos + 0.18, t["mean drop in AP"], height=0.34, xerr=t["sd over repeats"], color=BLUE, capsize=2, label="test split")
+ax.barh(ypos - 0.18, t["mean drop, five folds"], height=0.34, xerr=t["sd over folds"], color=GREY, capsize=2, label="five validation folds")
+ax.set_yticks(ypos)
+ax.set_yticklabels(t.index, fontsize=8.5)
+ax.axvline(0, color="#333", lw=1)
+ax.set_xlabel("decrease in average precision when the group is shuffled")
+ax.legend(frameon=False, loc="lower right", fontsize=8.5)
+ax.grid(axis="y", visible=False)
+show()
+```
+
+The model uses mostly two groups (@tbl-groups, @fig-groups). When the prior visits are shuffled, the average precision decreases by `{python} K["d1"]`. This is `{python} K["s1"]`% of the average precision above the no-skill value. When the discharge destination is shuffled, it decreases by `{python} K["d2"]` (`{python} K["s2"]`%). The feature-engineering stage found the same two variables at the top of its permutation importance. The payer and specialty, the diagnosis codes and the stay and clinical activity each give between `{python} K["d_stay"]` and `{python} K["d_pay"]`. The 25 medication columns give `{python} K["d_med"]`, and the weight column almost nothing. The order of the groups on the test split agrees with the order on the validation folds (Spearman correlation of the ranks `{python} K["rho"]`). The decreases do not add up to the total, because the groups share information. Importance shows what the fitted model uses. It is not a causal effect.
+
+Phase 11 proposed a hypothesis: the detailed codes (the diagnosis codes, the discharge and admission codes and the drug columns) explain the small advantage of the original features over the engineered ones. Phase 13 did not confirm this advantage on the test split. Of the detailed codes, only the discharge destination carries much importance. The diagnosis codes and the drug columns carry little. The data therefore give no support for the hypothesis beyond the discharge destination. Because the advantage itself was not confirmed, I do not examine the hypothesis further.
+
+```{python}
+#| label: tbl-single
+#| tbl-cap: "The ten single columns with the largest decrease in average precision when shuffled alone (test split, mean over five shuffles), and the direction of their relation with the predicted risk on the test split."
+md_table(pd.DataFrame([(f"`{c}`", r["group"], f"{r['mean drop in AP']:.4f}", r["direction on the test split"]) for c, r in TOP10.iterrows()],
+                      columns=["Column", "Group", "Decrease in AP", "Direction on the test split"]), widths=[2.6, 2.6, 1.4, 6], align=["l", "l", "r", "l"])
+```
+
+Of the single columns, `{python} K["c1"]` has the largest decrease (`{python} K["cd1"]`), then `{python} K["c2"]` (`{python} K["cd2"]`) and `{python} K["c3"]` (`{python} K["cd3"]`) (@tbl-single). `{python} K["n_some"]` of the 47 columns decrease the average precision by more than 0.001 when they are shuffled alone. `{python} K["n_zero"]` do not decrease it at all. The model is therefore much simpler in practice than its 47 inputs suggest. The direction column shows the relation between a column and the predicted risk. It describes the model. It does not describe a causal effect.
+
+# Which readmissions does the model miss? {#sec-missed}
+
+At the locked threshold, the model flags about 10% of the test encounters. Of the `{python} K["n_pos"]` readmitted encounters, it finds `{python} K["n_tp"]` (true positives) and misses `{python} K["n_fn"]` (false negatives). The plan stated two hypotheses before this analysis. First, the missed readmissions are mostly of patients without prior inpatient stays. Second, they are mostly of the oldest patients.
+
+```{python}
+#| label: tbl-missed
+#| tbl-cap: "Characteristics of the found (true positive) and the missed (false negative) readmissions on the test split, with 95% Wilson intervals for the shares."
+rows = []
+for name, r in PROF.iterrows():
+    if pd.isna(r.get("TP lo")):
+        rows.append((name, f"{r['found (TP)']:.3f}", f"{r['missed (FN)']:.3f}", f"{r['all readmitted']:.3f}"))
+    else:
+        rows.append((name, f"{r['found (TP)'] * 100:.1f}% ({r['TP lo'] * 100:.1f} to {r['TP hi'] * 100:.1f})", f"{r['missed (FN)'] * 100:.1f}% ({r['FN lo'] * 100:.1f} to {r['FN hi'] * 100:.1f})",
+                     f"{r['all readmitted'] * 100:.1f}%"))
+md_table(pd.DataFrame(rows, columns=["Characteristic", "Found", "Missed", "All readmitted"]), widths=[4, 2.8, 2.8, 1.6], align=["l", "r", "r", "r"])
+```
+
+Both hypotheses are supported (@tbl-missed). `{python} K["fn_np"]`% of the missed readmissions had no prior inpatient stay, compared with `{python} K["tp_np"]`% of the found readmissions. The model finds `{python} K["rec_none"]`% of the readmissions of patients without a prior stay and `{python} K["rec_some"]`% of those with one or more. `{python} K["fn_old"]`% of the missed and `{python} K["tp_old"]`% of the found readmissions were of patients of 80 and over. The difference for age is smaller than the difference for prior stays. The mean predicted risk of a missed readmission is `{python} K["p_fn"]`. This is close to the readmission rate of the test split (`{python} K["prev"]`). For most missed patients, the data recorded at discharge therefore look like the data of patients who are not readmitted. The model depends on a history of hospital use. A patient who is readmitted for the first time gives it little to work with.
+
+# Results by subgroup {#sec-subgroups}
+
+Average precision cannot be compared between groups with different readmission rates, because a model with no skill gets the rate itself. Each group is therefore described by its readmission rate, ROC-AUC and observed / expected, and by the flag rate, recall and precision at the locked threshold. The intervals come from one bootstrap over the test patients. All groups use the same resamples. The lock fixed a minimum group size of 300 encounters and 20 readmissions. These groups are too small to evaluate: `{python} K["small"]`. The out-of-fold values of the training split are next to the test values. I added the calibration slope for each age band, because Phase 12 found that the calibration is different for each age band [@vancalster2019].
+
+```{python}
+#| label: tbl-subgroups
+#| tbl-cap: "Results of the final model by subgroup on the test split (95% intervals from a bootstrap over patients) and the ROC-AUC of the out-of-fold predictions of the training split."
+fmt = lambda v, gr, m, d=3, pct=False: (f"{g(v, gr, m) * 100:.1f}%" if pct else f"{g(v, gr, m):.{d}f}") + (f" ({g(v, gr, m, 'lo') * 100:.1f} to {g(v, gr, m, 'hi') * 100:.1f})" if pct else f" ({g(v, gr, m, 'lo'):.{d}f} to {g(v, gr, m, 'hi'):.{d}f})")
+nn = SIZES.set_index(["variable", "group"])
+rows = [(f"{v}: {gr}" if i == 0 or EVAL[i - 1][0] != v else gr, f"{int(nn.loc[(v, gr), 'n']):,}", f"{g(v, gr, 'rate') * 100:.1f}%", fmt(v, gr, "roc_auc"), f"{g(v, gr, 'roc_auc', 'oof'):.3f}",
+         fmt(v, gr, "oe", 2), f"{g(v, gr, 'flag_rate') * 100:.1f}%", fmt(v, gr, "recall", pct=True), f"{g(v, gr, 'precision') * 100:.1f}%") for i, (v, gr) in enumerate(EVAL)]
+md_table(pd.DataFrame(rows, columns=["Group", "Encounters", "Readmitted", "ROC-AUC (95% interval)", "ROC-AUC, out-of-fold", "Observed / expected", "Flagged", "Recall (95% interval)", "Precision"]),
+         widths=[2.6, 1.1, 1.1, 2.3, 1.3, 2, 0.9, 2.2, 1], align=["l", "r", "r", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-subgroups
+#| fig-cap: "ROC-AUC, observed / expected and recall at the locked threshold by subgroup on the test split (points, 95% intervals) and in the out-of-fold predictions of the training split (crosses). Dashed lines: the value on the whole test split (ROC-AUC, recall) and perfect calibration (observed / expected)."
+#| fig-alt: "Three panels with twelve rows each. The ROC-AUC decreases from the youngest to the oldest age band and is almost the same for the two genders. Observed / expected is near 1 in all groups. The recall is about 0.4 for patients with prior inpatient stays and about 0.1 for patients without, and the intervals of the small race groups are wide."
+fig, axes = plt.subplots(1, 3, figsize=(9.5, 4.4), sharey=True)
+ypos = np.arange(len(EVAL))[::-1]
+overall = {"roc_auc": roc_auc_score(y, p), "oe": 1.0, "recall": tp.sum() / pos.sum()}
+for ax, m, title in [(axes[0], "roc_auc", "ROC-AUC"), (axes[1], "oe", "observed / expected"), (axes[2], "recall", "recall at the threshold")]:
+    est = np.array([g(v, gr, m) for v, gr in EVAL])
+    lo, hi = np.array([g(v, gr, m, "lo") for v, gr in EVAL]), np.array([g(v, gr, m, "hi") for v, gr in EVAL])
+    ax.errorbar(est, ypos, xerr=[est - lo, hi - est], fmt="o", color=BLUE, capsize=2.5, ms=4, label="test split (95% interval)")
+    ax.scatter([g(v, gr, m, "oof") for v, gr in EVAL], ypos, marker="x", color=RED, s=26, zorder=3, label="out-of-fold, training split")
+    ax.axvline(overall[m], color=GREY, ls="--", lw=1)
+    ax.set_title(title)
+    ax.grid(axis="y", visible=False)
+axes[0].set_yticks(ypos)
+axes[0].set_yticklabels([f"{v}: {gr}" for v, gr in EVAL], fontsize=8)
+h_, l_ = axes[0].get_legend_handles_labels()
+fig.legend(h_, l_, frameon=False, loc="lower center", ncol=2, fontsize=8.5, bbox_to_anchor=(0.5, -0.05))
+plt.tight_layout(rect=(0, 0.05, 1, 1))
+show()
+```
+
+The ROC-AUC decreases with age (@tbl-subgroups, @fig-subgroups). It is `{python} K["roc_young"]` (`{python} K["roc_young_ci"]`) for patients under 40 and `{python} K["roc_old"]` (`{python} K["roc_old_ci"]`) for patients of 80 and over. The two intervals do not overlap. The out-of-fold predictions show the same order, as the feature-engineering stage found. At the locked threshold, the model finds `{python} K["rec_young"]`% of the readmissions of patients under 40 and `{python} K["rec_old"]`% of those of patients of 80 and over. The two genders are almost the same (ROC-AUC `{python} K["roc_f"]` for women and `{python} K["roc_m"]` for men). `{python} K["n_race"]` race groups are large enough to evaluate. The intervals of `{python} K["wide_race"]` are wider than 0.1. I make no claim of parity or disparity for these groups.
+
+Observed / expected is compatible with 1 in each evaluated group. The mean prediction is therefore correct in each group. The calibration slope is different from 1 only for the age band 60 to 79 (`{python} K["slope_6079"]`, `{python} K["slope_6079_ci"]`): for these patients, the predictions are too cautious. In Phase 12, the out-of-fold predictions showed this for the age bands under 60. The age bands with a slope different from 1 are therefore not the same in the two analyses. Only the general direction, predictions that are too cautious, repeats. I report this and do not correct it. The flag rate at the locked threshold is `{python} K["fr_none"]`% for patients without a prior inpatient stay and `{python} K["fr_some"]`% for patients with one or more. One threshold on one risk scale flags groups with different distributions of risk at different rates.
+
+# Limitations of the modelling stage {#sec-limitations}
+
+@tbl-limitations collects the limitations that apply to the final model and to the claims that can be made about it. It combines the findings of the EDA, of the feature-engineering stage and of Phases 9 to 14.
+
+```{python}
+#| label: tbl-limitations
+#| tbl-cap: "Limitations of the final model and of the modelling stage, and how they are handled."
+md_table(pd.DataFrame([
+    ("Data", "The data are from 1999–2008 and use ICD-9 coding. Treatment, coding and readmission policies have changed since then.", "The model is a historical study. The results describe these historical data only."),
+    ("Validation design", "The data have no dates and no hospital identifiers. Temporal validation and validation in other hospitals are not possible.", "The test split measures the performance only on unseen patients of the same data set."),
+    ("Outcome", "A readmission to a hospital outside the database is not visible. Deaths and discharges to hospice were removed from the cohort.", "Some encounters labelled as not readmitted are probably wrong. Absolute rates are not over-interpreted."),
+    ("Strength of the signal", f"The ROC-AUC on the test split is {roc_auc_score(y, p):.3f}. At the locked threshold, {fn.sum() / pos.sum():.0%} of the readmissions are missed.", "The model ranks risk. It does not find single patients who will be readmitted."),
+    ("Dependence on prior visits", f"The prior visits and the discharge destination carry most of the importance. The model finds only {rec_none:.0%} of the readmissions of patients without a prior inpatient stay.", "The model works best for patients with a history of hospital use."),
+    ("Subgroups", "The ROC-AUC decreases with age. The calibration slope differs between age bands. The small race groups have wide intervals.", "Subgroup results are reported with intervals. No claim of parity is made."),
+    ("Operating point", "The capacity of 10% is a convention. The flag rate at the threshold depends on the mix of patients.", "The flag rate is reported for each subgroup (@sec-subgroups)."),
+    ("Engineered features", f"The test split cannot resolve the difference between the original and the engineered features (interval {K['c_lo']} to {K['c_hi']}).", "The final model uses the original features because the rule of Phase 9 chose them. The engineered set stays a documented alternative."),
+    ("Clinical review", "The ICD-9 groupings and the drug classes of the engineered features were not reviewed clinically.", "The groupings are approximate. No clinical conclusion is drawn from them."),
+    ("Interpretation", "Permutation importance measures what the fitted model uses.", "Importances are not read as effects of treatment or of patient characteristics."),
+    ("Use of the test split", "The notebook of Phase 13 read the test split two times. Phase 14 read it again to describe the model.", "The second run gave identical predictions. No decision was made because of the test results."),
+], columns=["Area", "Limitation", "Consequence or handling"]), widths=[2.2, 5.6, 4.8])
+```
+
+# The final pipeline {#sec-pipeline}
+
+I saved the final pipeline in `models/final_pipeline.joblib` (`{python} K["mb"]` MB). It contains the preprocessing and the model, fitted on the whole training split with the locked settings. `models/final_pipeline.json` records the order of the inputs, the threshold, the calibration, the fingerprints of the lock and of the pipeline, and the versions of Python and of the packages. When the pipeline is loaded again, it gives the test predictions of Phase 13. To use it, the 47 inputs are given in the recorded order. An encounter is flagged if its predicted probability is at or above the threshold.
+
+The plan fixed a criterion for the engineered features before the lock. They are kept if their interval in the primary comparison contains zero or favours them. The interval of set A minus set E is `{python} K["c_lo"]` to `{python} K["c_hi"]`. It contains zero, so the criterion is formally met. But the criterion is weak. Phase 12 stated before the opening that an interval that contains zero is not evidence of equivalence. The interval still allows set E to be up to `{python} K["c_hi_abs"]` lower in average precision. The test split therefore shows only that a large loss from the engineered features is unlikely. The locked model is not changed. It uses set A, because the selection rule of Phase 9 chose it before the test split was opened.
+
+# Revision {#sec-revision}
+
+I checked the phase after the notebook was run and before I wrote this report. @tbl-revision gives the `{python} len(rev_main)` points that changed a statement, or that are a deviation from the plan.
+
+* **Independent recomputation.** A separate script recomputed the key numbers from the raw file, the saved predictions and the saved pipeline.
+* **Statement on the engineered features (point 6).** The notebook said that set E "is not inferior" to set A because an interval contains zero. This is the reading that Phase 12 excluded before the opening. I corrected it.
+* **Statements that were not computed.** `{python} K["n_rev_om"]` statements were fixed text and were not computed from the results. They are now computed.
+* **Plan.** `{python} K["n_rev_dev"]` points are deviations from the plan (@sec-deviations).
+* **Result.** No correction changed a number.
+
+The other `{python} len(revlog) - len(rev_main)` points were checks that passed, or changes of wording and display. The complete log is `reports/tables/mod14_revision_log.csv`.
+
+```{python}
+#| label: tbl-revision
+#| tbl-cap: "Revision of Phase 14: the points that changed a statement, and the deviations from the plan. The numbers are those of the complete log."
+md_table(rev_main.drop(columns="status").rename(columns={"no": "No.", "area": "Area", "finding": "Finding", "severity": "Class", "action": "Action"}),
+         widths=[0.6, 1.8, 5.4, 1.3, 4.6], align=["r", "l", "l", "l", "l"])
+```
+
+# Deviations from the plan {#sec-deviations}
+
+```{python}
+#| label: tbl-deviations
+#| tbl-cap: "Deviations of Phase 14 from the adjusted modelling plan."
+md_table(pd.DataFrame([
+    ("Groups for the importance", "Importance by the feature blocks of set E, computed by cross-validation.",
+     "The final model uses set A. I computed the importance of ten groups of original columns on the test split with the locked model, and repeated it on the five validation folds as a check of stability."),
+    ("Prior inpatient stays as a subgroup", "Subgroups by age band, gender and race.", "I added prior inpatient stays (none, one or more), to test the hypothesis of step 25 with the same bootstrap."),
+    ("Calibration slope by age band", "Not named in the plan for this phase.", "I added it, because Phase 12 found that the calibration is different for each age band."),
+], columns=["Subject", "Plan", "What was done"]), widths=[2.2, 3.6, 6.2])
+```
+
+# Conclusions of the modelling stage {#sec-conclusions}
+
+1. **The final model** is LightGBM on the 47 original columns. On the test split, it has an average precision of `{python} K["ap"]` (`{python} K["ap_times"]` times the readmission rate) and a ROC-AUC of `{python} K["roc_all"]`. Its predictions are correct on average. The cross-validated estimates were inside all test intervals.
+2. **The signal is weak and concentrated.** The prior visits and the discharge destination carry most of what the model uses. A model with three inputs already gives most of the gain over a model with no skill (Phase 13).
+3. **The engineered features did not improve the accuracy** at any stage. The test split cannot resolve the small difference that remains.
+4. **The model works less well for some patients.** It misses most readmissions of patients without prior inpatient stays, and its ranking is weaker for older patients.
+
+# Reproducibility {#sec-reproducibility}
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the files that this render used."
+md_table(env_table([ROOT / "Data_raw" / "diabetic_data.csv", M.LOCK_FILE, PRED_FILE, PIPE_FILE, M.MODEL_DIR / "final_pipeline.json",
+                    TABLE_DIR / "mod14_subgroups.csv", TABLE_DIR / "mod14_revision_log.csv"]), widths=[5, 5])
+```
+
+The document computes @tbl-env when it is rendered. The shuffles of the permutation importance and the bootstrap use fixed seeds (42 and the numbers that follow it). `requirements.lock.txt` gives the package versions. These commands reproduce the phase:
+
+```powershell
+python run_model.py 14                                          # checks the lock, then the notebook (about seven minutes)
+python render_report.py 03_task1_14_interpretation_limitations_report  # renders this report
+```
+
+The notebook contains the complete analysis with all tables and figures. This report is the short version.
+
+# References {.unnumbered}

@@ -1,0 +1,4 @@
+variable,raw_levels,grouped_levels,cramers_v_raw,cramers_v_grouped,information_kept_pct
+admission_type_id,8,4,0.016,0.0165,103.4079
+admission_source_id,16,5,0.0222,0.0221,99.614
+discharge_disposition_id,21,6,0.1146,0.1002,87.4212

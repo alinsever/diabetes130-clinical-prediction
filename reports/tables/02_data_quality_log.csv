@@ -1,0 +1,16 @@
+issue,columns,affected,severity,recommended_action
+Almost entirely missing,weight,96.9% missing,High,Drop; optionally keep a 'weight recorded' flag
+Large share missing ('?'),"medical_specialty, payer_code",49.1% / 39.6% missing,High,Keep as an explicit 'Missing' category (+ missing indicator); do not drop rows
+Small share missing ('?'),"race, diag_1, diag_2, diag_3","race 2.2%, diag_1 0.02%, diag_2 0.35%, diag_3 1.40%",Low,Impute as 'Missing / Unknown' category
+Hidden 'unknown' codes,"admission_type_id, discharge_disposition_id, admission_source_id","admission_type_id: 10,396, discharge_disposition_id: 4,680, admission_source_id: 7,067",Medium,Merge 'Not Available / NULL / Not Mapped' codes into one 'Unknown' level
+Invalid gender,gender,3 rows,Low,Drop these rows or set to unknown
+Constant columns,"examide, citoglipton",2 columns with a single value,Medium,Drop
+Near-constant medication columns,"nateglinide, chlorpropamide, acetohexamide, tolbutamide, acarbose, miglitol, troglitazone, tolazamide, glyburide-metformin, glipizide-metformin, glimepiride-pioglitazone, metformin-rosiglitazone, metformin-pioglitazone",13 columns >=99% 'No',Medium,"Drop, or pool all rare drugs into one 'other drug' feature"
+Repeated patients,patient_nbr,"16,773 of 71,518 patients have >1 encounter (46% of rows)",High,Split train/test by patient (GroupKFold) - never by row
+Duplicate encounters,encounter_id,"0 duplicate IDs, 0 duplicate rows",None,Nothing to do
+Discharges that are not at risk of readmission: died / hospice,"discharge_disposition_id, readmitted","2,423 rows: 1,652 expired (0 labelled readmitted), 771 hospice (86 labelled readmitted)",Medium,Remove expired rows (cannot be readmitted) and hospice rows (normally excluded from readmission measures) from the modelling set
+Logical contradiction: 'Newborn' admission aged 10+,"admission_type_id, age",9 rows,Low,"Treat admission_type as unknown for these rows, or drop them"
+Skewed counts with extreme values,"number_outpatient, number_emergency, number_inpatient",skew > 2,Medium,Cap at a high percentile and/or log1p; trees do not need it
+High-cardinality categories,"diag_1, diag_2, diag_3, medical_specialty",716 / 748 / 789 / 72 levels,Medium,Group ICD-9 into disease families; keep top specialties + 'Other'
+Coded numbers that are categories,"admission_type_id, discharge_disposition_id, admission_source_id",stored as integers,Low,Treat as categorical (one-hot / target-encode)
+Mixed-type diagnosis codes,diag_1-3,numeric codes mixed with V.. / E.. codes,Low,Keep as text; group with icd9_group()

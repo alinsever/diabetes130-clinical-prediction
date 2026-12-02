@@ -1,0 +1,23 @@
+# Core data stack
+numpy
+pandas
+scipy
+pyyaml            # task profiles (tasks/*.yaml)
+
+# Plotting
+matplotlib
+seaborn
+
+# Machine learning
+scikit-learn
+imbalanced-learn  # resampling methods compared in notebooks/03_task1_readmission/mod_16
+lightgbm
+
+# Jupyter
+jupyterlab
+notebook
+ipykernel
+ipywidgets
+nbformat
+nbconvert
+tabulate

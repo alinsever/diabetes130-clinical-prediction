@@ -1,0 +1,9 @@
+column,cap_p99.5,max,rows_capped,pct_capped,skew_before,skew_after_cap,recommendation
+time_in_hospital,14.0,14,0,0.0,1.13,1.13,bounded variable - no treatment
+num_lab_procedures,89.0,132,492,0.48,-0.24,-0.27,cap at p99.5
+num_procedures,6.0,6,0,0.0,1.32,1.32,bounded variable - no treatment
+num_medications,49.0,81,485,0.48,1.33,1.11,cap at p99.5
+number_outpatient,7.0,42,466,0.46,8.83,3.94,"cap at p99.5, then bin (0/1/2/3+) or log1p"
+number_emergency,5.0,76,373,0.37,22.86,4.79,"cap at p99.5, then bin (0/1/2/3+) or log1p"
+number_inpatient,7.0,21,456,0.45,3.61,2.7,"cap at p99.5, then bin (0/1/2/3+) or log1p"
+number_diagnoses,9.0,16,115,0.11,-0.88,-0.94,cap at p99.5

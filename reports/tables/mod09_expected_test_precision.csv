@@ -1,0 +1,3 @@
+,pooled fold sd of AP (15 folds),expected sd of AP on the test split,rough 95% half-width on the test split
+Logistic regression,0.005405183838277933,0.004834482566695899,0.009475585830723962
+LightGBM,0.006264876125145303,0.005603405048878737,0.010982673895802323

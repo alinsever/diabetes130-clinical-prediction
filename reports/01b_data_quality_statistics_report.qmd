@@ -1,0 +1,207 @@
+---
+title: "Data Quality: Statistical Treatment of Missing Values and Outliers"
+subtitle: "Shared data stage of the three tasks on the Diabetes 130-US Hospitals data. Method, results and interpretation are in separate parts."
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: benjamini1995
+    type: article-journal
+    author:
+      - {family: Benjamini, given: Yoav}
+      - {family: Hochberg, given: Yosef}
+    issued: {year: 1995}
+    title: "Controlling the false discovery rate: a practical and powerful approach to multiple testing"
+    container-title: "Journal of the Royal Statistical Society: Series B"
+    volume: 57
+    issue: 1
+    page: 289-300
+  - id: rubin1976
+    type: article-journal
+    author:
+      - {family: Rubin, given: Donald B.}
+    issued: {year: 1976}
+    title: "Inference and missing data"
+    container-title: Biometrika
+    volume: 63
+    issue: 3
+    page: 581-592
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: read the tables that notebook 02b saved"
+import sys
+from pathlib import Path
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+import pandas as pd
+
+import tasks as T
+from report_helpers import Shown, ci, env_table, md_table, table, terms
+
+# This document runs no test and fits no model. Every number comes from a table of notebooks/01_eda/02b_data_quality_statistics.ipynb.
+SHOWN = Shown()
+extent, summ, tests = table("02b_missing_extent"), table("02b_missing_summary"), table("02b_missing_tests")
+K = {"n_tests": len(tests), "n_sig": int(tests["significant"].sum()), "n_eff": int((tests["significant"] & (tests["effect"] >= 0.10)).sum()),
+     "n_cols": len(extent), "n_tested": int(extent["tested"].sum())}
+```
+
+# A. Method {#sec-method}
+
+Notebook 02 of the exploratory analysis counted the missing values and showed them. This stage applies statistical methods to them. It serves all three tasks, because the tasks share the columns.
+
+* **Data.** The training patients of `data/processed/splits_all.csv` only. The tests assume independent rows, so they use one encounter per patient: the first.
+* **Missing value.** A `?` in the raw file, or a code that the data documentation gives as NULL, Not Available or Not Mapped. `None` in the two laboratory columns means "test not performed" and is not a missing value.
+* **Mechanism.** The question is whether a value is *missing completely at random*, that is, whether the missingness is independent of all other data [@rubin1976]. For each column, the missing indicator is tested against each other column: a chi-square test with the bias-corrected Cramér's V for a category, and a Mann-Whitney test with the rank-biserial correlation for a count. The p-values are corrected for the number of tests [@benjamini1995].
+* **Classes, fixed before the tests.** *Not missing completely at random*: at least one test with q < 0.05 and an effect size of 0.10 or more. *Dependence negligible*: q < 0.05, but every effect size below 0.10. *No evidence against it*: no test with q < 0.05.
+* **Predictability.** A logistic regression predicts the missing indicator from the other 46 original columns (five folds). A ROC-AUC of 0.5 means that the missingness cannot be predicted.
+* **Not done.** Little's test is not used, because it assumes numeric, normally distributed variables and these columns are categories. Whether a value is missing because of the value itself (*missing not at random*) cannot be tested from the data.
+* **Outliers.** Three rules on the eight count columns: 1.5 × IQR, a robust z-score above 3.5 (median and MAD), and the 99.5th percentile.
+
+The comparison of the methods that *handle* the missing values depends on the outcome. It is therefore in each task, not here.
+
+# B. Results {#sec-results}
+
+This part gives numbers only. Their reading is in @sec-interpretation.
+
+## Extent
+
+```{python}
+#| label: tbl-extent
+#| tbl-cap: "Share of missing values per column. A column is tested if it has at least 100 missing and 100 recorded values among the first encounters."
+rows_complete = table("02b_complete_rows")
+SHOWN.add("@tbl-extent", "02b_missing_extent", "02b_complete_rows")
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in extent["column"]], "Form": extent["form"], "Whole file": [f"{v:.2%}" for v in extent["share_whole_file"]],
+                       "Training part": [f"{v:.2%}" for v in extent["share_training_part"]], "First encounters": [f"{v:.2%}" for v in extent["share_first_encounters"]],
+                       "Tested": ["yes" if v else "no" for v in extent["tested"]]}), widths=[5, 3, 2, 2, 2, 2])
+```
+
+`{python} K["n_tested"]` of `{python} K["n_cols"]` columns are tested. `{python} f"{rows_complete['share_first_encounters'].iloc[0]:.1%}"` of the first encounters have no missing value in the nine columns other than `weight`, and `{python} f"{rows_complete['share_first_encounters'].iloc[1]:.2%}"` have none in all ten (@tbl-extent).
+
+## Dependence on the other columns
+
+`{python} K["n_tests"]` tests were run. `{python} K["n_sig"]` have q < 0.05 after the correction, and `{python} K["n_eff"]` of them have an effect size of 0.10 or more (@tbl-summary, @fig-heatmap).
+
+```{python}
+#| label: tbl-summary
+#| tbl-cap: "Result per column with missing values."
+SHOWN.add("@tbl-summary", "02b_missing_summary", "02b_missing_tests")
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in summ["column"]], "Tests": summ["tests"], "q < 0.05": summ["significant"], "and effect ≥ 0.10": summ["with_effect_0.10"],
+                       "Strongest link": [f"`{a}` ({e:.2f})" for a, e in zip(summ["strongest_against"], summ["strongest_effect"])], "Class": summ["class"]}), widths=[5, 2, 2, 3, 5, 6])
+```
+
+![Effect size of each test: the missing indicator of a column (row) against another column (column).](figures/02b_missing_effect_heatmap.png){#fig-heatmap width=100%}
+
+```{python}
+#| label: tbl-structural
+#| tbl-cap: "A missing second or third diagnosis in the training part, and the share of these encounters in which fewer diagnoses were entered."
+t = table("02b_structural_diagnoses")
+SHOWN.add("@tbl-structural", "02b_structural_diagnoses")
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in t["column"]], "Missing (encounters)": [f"{int(v):,}" for v in t["missing_rows"]],
+                       "Fewer diagnoses entered than the position of the column": [f"{v:.1%}" for v in t["share_with_fewer_diagnoses_entered"]]}), widths=[3, 3, 6])
+```
+
+## Predictability
+
+```{python}
+#| label: tbl-predict
+#| tbl-cap: "ROC-AUC of a logistic regression that predicts 'is missing' from the other 46 columns (five folds, first encounters)."
+t = table("02b_missing_predictability")
+SHOWN.add("@tbl-predict", "02b_missing_predictability")
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in t["column"]], "Missing": [f"{v:.1%}" for v in t["missing_share"]], "ROC-AUC ± sd over folds": [f"{a:.3f} ± {s:.3f}" for a, s in zip(t["roc_auc"], t["roc_auc_sd"])]}), widths=[5, 2, 4])
+```
+
+The ROC-AUC goes from `{python} f"{t['roc_auc'].min():.2f}"` to `{python} f"{t['roc_auc'].max():.2f}"` (@tbl-predict).
+
+## Missingness and the three outcomes
+
+```{python}
+#| label: tbl-targets
+#| tbl-cap: "Outcome when the column is missing and when it is recorded (first encounters of the training patients). Difference with its 95% interval; q = p-value corrected for the number of tests."
+t = table("02b_missing_vs_targets")
+SHOWN.add("@tbl-targets", "02b_missing_vs_targets")
+pct = lambda v, target: f"{v:.2f}" if "length" in target else f"{v:.1%}"
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in t["column"]], "Outcome": t["target"], "Missing": [pct(v, g) for v, g in zip(t["when_missing"], t["target"])],
+                       "Recorded": [pct(v, g) for v, g in zip(t["when_recorded"], t["target"])],
+                       "Difference": [ci(d, l, h, 2 if "length" in g else 3) for d, l, h, g in zip(t["difference"], t["lo"], t["hi"], t["target"])],
+                       "q": [f"{v:.3f}" if v >= 0.001 else "< 0.001" for v in t["q"]]}), widths=[5, 7, 2, 2, 5, 2])
+```
+
+`{python} int((t["q"] < 0.05).sum())` of `{python} len(t)` differences have q < 0.05 (@tbl-targets).
+
+## Outliers
+
+```{python}
+#| label: tbl-outliers
+#| tbl-cap: "Share of the training encounters that each rule calls an outlier. The robust z-score is not defined when the MAD is 0."
+t = table("02b_outlier_rules")
+imp = table("02_impossible_value_checks")
+SHOWN.add("@tbl-outliers", "02b_outlier_rules", "02_impossible_value_checks")
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in t["column"]], "Median": [f"{v:.0f}" for v in t["median"]], "IQR": [f"{v:.0f}" for v in t["iqr"]], "Maximum": [f"{v:.0f}" for v in t["max"]],
+                       "Skewness": [f"{v:.1f}" for v in t["skewness"]], "1.5 × IQR": [f"{v:.1%}" for v in t["share_iqr_rule"]],
+                       "Robust z > 3.5": ["not defined" if pd.isna(v) else f"{v:.1%}" for v in t["share_robust_z"]], "Above 99.5th percentile": [f"{v:.2%}" for v in t["share_above_p99.5"]]}),
+         widths=[5, 2, 2, 2, 2, 2, 3, 3])
+K["impossible"] = int(imp.loc[imp["rule"].isin(["Negative value in any numeric column", "time_in_hospital outside 1-14 days"]), "rows_failing"].sum())
+```
+
+Notebook 02 found `{python} K["impossible"]` rows with a negative count or a length of stay outside 1 to 14 days (@tbl-outliers gives the three rules).
+
+# C. Interpretation {#sec-interpretation}
+
+Each claim starts with its message in plain words, in bold. The numbers that support the message follow. At its end, each claim names its kind and the result of @sec-results that it rests on. An *association* is not a cause. A *limitation* says what the results do not show. @tbl-terms gives the meaning of the words.
+
+```{python}
+#| label: tbl-terms
+#| tbl-cap: "The words of this part."
+terms("stay", "roc_auc", "significant", "own_level", "outlier")
+```
+
+```{python}
+#| label: claims
+#| code-summary: "The claims that the notebook saved; each basis must be a result shown in part B"
+SHOWN.claims(table("02b_claims"))
+```
+
+# Revision and reproducibility {.unnumbered}
+
+```{python}
+#| label: revision
+#| code-summary: "Revision log"
+log = table("02b_revision_log")
+assert list(log.columns) == ["no", "area", "finding", "severity", "action", "status"]
+K["n_rev"], K["n_fix"] = len(log), int((log["status"] == "Fixed").sum())
+```
+
+I revised the notebook before I wrote this report: `{python} K["n_rev"]` points, of which `{python} K["n_fix"]` led to a correction. The log is `reports/tables/02b_revision_log.csv`.
+
+The notebook is `notebooks/01_eda/02b_data_quality_statistics.ipynb`. This report is rendered with `python render_report.py 01b_data_quality_statistics_report`.
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Versions and SHA-256 fingerprints (first 20 characters)."
+md_table(env_table([ROOT / "Data_raw" / "diabetic_data.csv", T.SPLITS_ALL], packages=("numpy", "pandas", "scipy", "scikit-learn")), widths=[5, 4])
+```
+
+# References {.unnumbered}

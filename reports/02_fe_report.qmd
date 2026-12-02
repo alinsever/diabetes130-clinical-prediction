@@ -1,0 +1,1442 @@
+---
+title: "Feature Engineering for 30-Day Readmission Prediction on the Diabetes 130-US Hospitals Dataset"
+subtitle: "How the actions of the exploratory analysis were done, how the data were prepared, which features were built, and how the features were selected and validated"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: pedregosa2011
+    type: article-journal
+    author:
+      - {family: Pedregosa, given: Fabian}
+      - {family: Varoquaux, given: Gaël}
+      - {family: Gramfort, given: Alexandre}
+      - {family: Michel, given: Vincent}
+      - {family: Thirion, given: Bertrand}
+      - {family: Grisel, given: Olivier}
+      - {family: Blondel, given: Mathieu}
+      - {family: Prettenhofer, given: Peter}
+      - {family: Weiss, given: Ron}
+      - {family: Dubourg, given: Vincent}
+      - {family: Vanderplas, given: Jake}
+      - {family: Passos, given: Alexandre}
+      - {family: Cournapeau, given: David}
+      - {family: Brucher, given: Matthieu}
+      - {family: Perrot, given: Matthieu}
+      - {family: Duchesnay, given: Édouard}
+    issued: {year: 2011}
+    title: "Scikit-learn: machine learning in Python"
+    container-title: Journal of Machine Learning Research
+    volume: 12
+    page: 2825-2830
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+  - id: charlson1987
+    type: article-journal
+    author:
+      - {family: Charlson, given: Mary E.}
+      - {family: Pompei, given: Peter}
+      - {family: Ales, given: Kathy L.}
+      - {family: MacKenzie, given: C. Ronald}
+    issued: {year: 1987}
+    title: "A new method of classifying prognostic comorbidity in longitudinal studies: development and validation"
+    container-title: Journal of Chronic Diseases
+    volume: 40
+    issue: 5
+    page: 373-383
+    DOI: 10.1016/0021-9681(87)90171-8
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project, load the shared code and the table helper"
+import hashlib
+import importlib.metadata as md
+import json
+import os
+import platform
+import re
+import sys
+from pathlib import Path
+
+from IPython.display import Markdown, display
+
+# Walk up from the current folder to the project root (the folder that contains src/features.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, load_raw, constants (ID_COLS, MED_COLS, ...), colours, show
+import features as F               # cohort, feature builders, preprocessing, splits (src/features.py)
+import fe_eval                     # grouped cross-validation, models (src/fe_eval.py)
+
+from scipy.cluster.hierarchy import fcluster, linkage
+from scipy.spatial.distance import squareform
+from sklearn.metrics import roc_auc_score
+
+# Set FE_REPORT_QUICK=1 to skip the ~28 model fits of the design checks (draft mode); the final render runs them.
+RUN_EXPERIMENTS = os.environ.get("FE_REPORT_QUICK", "") != "1"
+
+# Shared report helpers (src/report_helpers.py): figure style and Markdown table, the same as in the modelling reports
+from report_helpers import md_table, report_style
+
+report_style()
+```
+
+```{python}
+#| label: data-checks
+#| code-summary: "Load the pipeline output and check it against the saved artefacts"
+raw = load_raw()                                   # the CSV exactly as delivered ("?" kept)
+data = F.get_data()                                # cohort, engineered features, raw baseline, patient-level splits
+cohort, X, spl = data.cohort, data.X, data.splits
+train = data.subset("train")                       # the sealed test split is never opened in this document
+Xt, yt, fold, tr_c = train.X, train.y, train.fold, train.cohort
+kinds = F.feature_kinds(X.columns)
+reg = F.feature_dictionary()
+
+# --- the test split is sealed ---------------------------------------------------------------------------------------
+try:
+    data.subset("test")
+    raise AssertionError("the test split must be sealed")
+except PermissionError:
+    pass
+
+# --- the saved artefacts of the feature-engineering notebooks agree with the code ------------------------------------
+PROC = ROOT / "data" / "processed"
+saved_dict = pd.read_csv(PROC / "feature_dictionary.csv")
+assert list(saved_dict["feature"]) == list(reg["feature"]) and (saved_dict["definition"].to_numpy() == reg["definition"].to_numpy()).all()
+saved_feat = pd.read_csv(PROC / "features_engineered.csv.gz")
+assert (saved_feat["encounter_id"].to_numpy() == cohort["encounter_id"].to_numpy()).all()
+for c in X.columns:                                # the saved table equals the rebuilt one, column by column
+    same = (saved_feat[c].astype(str).to_numpy() == X[c].astype(str).to_numpy()).all() if kinds[c] == "categorical" \
+        else np.allclose(saved_feat[c].astype(float).to_numpy(), X[c].astype(float).to_numpy())
+    assert same, f"saved feature table differs from the rebuilt one: {c}"
+saved_splits = pd.read_csv(PROC / "splits.csv")
+assert (saved_splits["split"].to_numpy() == spl["split"].to_numpy()).all() and (saved_splits["fold"].to_numpy() == spl["fold"].to_numpy()).all()
+FS = json.loads((PROC / "feature_sets.json").read_text(encoding="utf-8"))
+E = F.feature_set("E_selected")
+dropped = {k: int(v["step"]) for k, v in FS["dropped"].items()}
+drop_reason = {k: v["reason"] for k, v in FS["dropped"].items()}
+assert set(E) | set(dropped) == set(X.columns) and not set(E) & set(dropped)
+assert not X.isna().any().any(), "the engineered features contain missing values"
+
+# --- stateless builders: shuffling the rows must not change any feature ---------------------------------------------
+shuffled = cohort.sample(frac=1, random_state=0)
+assert F.build_features(shuffled).sort_index().equals(X), "features depend on row order or on other rows"
+
+# --- splits: patient-disjoint, outcome-stratified -------------------------------------------------------------------
+y_all, pat_all = data.y, cohort["patient_nbr"]
+is_test = (spl["split"] == "test").to_numpy()
+
+
+def describe(mask):
+    mask = np.asarray(mask)
+    return {"rows": int(mask.sum()), "patients": int(pat_all[mask].nunique()), "pos": int(y_all[mask].sum()), "rate": float(y_all[mask].mean() * 100)}
+
+
+PART = {"cohort": describe(np.ones(len(cohort), bool)), "train": describe(~is_test), "test": describe(is_test)}
+FOLD = {k: describe((spl["fold"] == k).to_numpy()) for k in range(5)}
+assert not set(pat_all[~is_test]) & set(pat_all[is_test]), "a patient is in both the training and the test split"
+for k in range(5):
+    inside = (spl["fold"] == k).to_numpy()
+    assert not set(pat_all[inside]) & set(pat_all[(~is_test) & (~inside)]), f"a patient is shared between fold {k} and the rest"
+rates = [PART["cohort"]["rate"], PART["train"]["rate"], PART["test"]["rate"]] + [v["rate"] for v in FOLD.values()]
+assert max(rates) - min(rates) < 0.01, "positive rates differ between splits"
+```
+
+```{python}
+#| label: selection-replay
+#| code-summary: "Replay the selection rules of steps 64-67 on the training split and compare with the saved result"
+# Step 64 (leakage screen), 65 (near-constant), 66 (redundancy) are replayed from the training data; step 67 (mutual
+# information with a shuffled-outcome noise floor) is read from the saved table written by notebook fe_08.
+def uni_auc(col):
+    s = Xt[col]
+    if kinds[col] == "categorical":
+        s = s.map(yt.groupby(s).mean())            # optimistic upper bound for categories: level-wise training rate
+    a = roc_auc_score(yt, s.astype(float))
+    return max(a, 1 - a)
+
+
+auc = pd.Series({c: uni_auc(c) for c in Xt.columns})
+replay = {c: 64 for c in auc.index[auc > 0.70]}
+top_share = Xt.apply(lambda s: s.value_counts(normalize=True).iloc[0] * 100)
+replay.update({c: 65 for c in top_share.index[top_share >= 99.5] if c not in replay})
+cand = [c for c in Xt.columns if kinds[c] != "categorical" and c not in replay]
+rho = Xt[cand].corr(method="spearman").fillna(0)
+dist = 1 - rho.abs().to_numpy()
+np.fill_diagonal(dist, 0)
+cluster = pd.Series(fcluster(linkage(squareform((dist + dist.T) / 2, checks=False), method="complete"), t=0.10, criterion="distance"), index=cand)
+n_clusters = 0
+for _, members in cluster.groupby(cluster):
+    m = list(members.index)
+    if len(m) > 1:
+        n_clusters += 1
+        keep = max(m, key=lambda f: (round(auc[f], 4), not f.startswith("log_"), -len(f)))
+        replay.update({f: 66 for f in m if f != keep})
+for flag, (col, lvl) in {"payer_missing": ("payer_code", "Missing"), "specialty_missing": ("medical_specialty", "Missing"),
+                         "race_missing": ("race", "Missing")}.items():
+    if flag not in replay and (Xt[flag] == (Xt[col] == lvl).astype(int)).all():
+        replay[flag] = 66
+rel = pd.read_csv(ROOT / "reports" / "tables" / "fe08_relevance.csv", index_col=0)
+rel["at_noise_level"] = rel["at_noise_level"].astype(bool)
+replay.update({f: 67 for f in rel.index[rel["at_noise_level"]] if f not in replay})
+assert replay == dropped, "the replayed selection differs from data/processed/feature_sets.json"
+N_STEP = {s: sum(v == s for v in dropped.values()) for s in (64, 65, 66, 67)}
+N66_CORR = sum(drop_reason[f].startswith("redundant with") for f in dropped if dropped[f] == 66)
+N66_DUP = N_STEP[66] - N66_CORR
+assert len(E) == len(X.columns) - sum(N_STEP.values())
+
+reg["status"] = np.where(reg["feature"].isin(E), "kept", "removed")
+reg["step"] = reg["feature"].map(dropped)
+BLOCKS = reg.groupby("block")["status"].value_counts().unstack(fill_value=0)
+KIND_ALL, KIND_E = pd.Series(kinds).value_counts(), pd.Series({f: kinds[f] for f in E}).value_counts()
+```
+
+```{python}
+#| label: design-checks
+#| code-summary: "Design checks: logistic regression on the training folds only (about 28 model fits)"
+# The notebooks fe_02 ... fe_07 compare alternative representations with grouped cross-validation. The logistic-regression
+# part of each comparison is recomputed here with the same code, folds and control features, so that the numbers in the
+# text are produced by this document. The LightGBM variants of the notebooks are not repeated.
+def paired(res, ref):
+    rows = []
+    for name, s in res.items():
+        d = s["roc_auc"] - res[ref]["roc_auc"]
+        rows.append({"variant": name, "auc": s["roc_auc"].mean(), "sd": s["roc_auc"].std(),
+                     "delta": d.mean() if name != ref else np.nan, "better": int((d > 0).sum()) if name != ref else None, "n": len(d)})
+    return rows
+
+
+D_NONE, D_COUNTS, D_AGE = "HbA1c: treatment of `None`", "Prior-visit counts: representation", "Age: encoding (age as the only input)"
+D_DX, D_MED, D_INT = "Diagnoses: representation", "Medication: representation", "Interactions and composites"
+D_ADD = "Selected set E: tested alternatives added back"
+DESIGN = []        # (decision, rows)
+if RUN_EXPERIMENTS:
+    # 1. 'None' in the HbA1c column: median-imputed number versus category 'Not measured'
+    level = tr_c["A1Cresult"].map({"None": np.nan, "Norm": 0, ">7": 1, ">8": 2})
+    exp = Xt.assign(a1c_imputed=level.fillna(level.median()))
+    runs = {"'None' imputed as a number": {"a1c_imputed": "numeric"}, "Category 'Not measured' (adopted)": {"a1c_status": "categorical"},
+            "Numeric level plus 'measured' indicator": {"a1c_imputed": "numeric", "a1c_measured": "binary"}}
+    res = {n: fe_eval.cv_evaluate(exp, yt, fold, k, "logreg")[0] for n, k in runs.items()}
+    DESIGN.append((D_NONE, paired(res, "'None' imputed as a number")))
+
+    # 2. Representation of the three prior-visit counts
+    util = ["number_inpatient", "number_emergency", "number_outpatient"]
+    bands = ["any_prior_inpatient", "prior_inpatient_3plus", "any_prior_emergency", "prior_emergency_2plus", "any_prior_outpatient"]
+    runs = {"Raw counts, capped (adopted)": {c: "numeric" for c in util}, "log(1 + count)": {f"log_{c}": "numeric" for c in util},
+            "Band indicators only": {c: "binary" for c in bands},
+            "Raw, log and bands together": {**{c: "numeric" for c in util}, **{f"log_{c}": "numeric" for c in util}, **{c: "binary" for c in bands}}}
+    res = {n: fe_eval.cv_evaluate(Xt, yt, fold, k, "logreg")[0] for n, k in runs.items()}
+    DESIGN.append((D_COUNTS, paired(res, "Raw counts, capped (adopted)")))
+
+    # 3. Age, as the only input
+    exp = Xt.assign(age_band=tr_c["age"].astype(object))
+    runs = {"Ordinal `age_ord`": {"age_ord": "ordinal"}, "Midpoint `age_mid`": {"age_mid": "numeric"},
+            "One-hot age bands": {"age_band": "categorical"}, "Ordinal plus one-hot": {"age_ord": "ordinal", "age_band": "categorical"}}
+    res = {n: fe_eval.cv_evaluate(exp, yt, fold, k, "logreg", min_frequency=0.001)[0] for n, k in runs.items()}
+    DESIGN.append((D_AGE, paired(res, "Ordinal `age_ord`")))
+
+    # 4. Diagnoses: raw 3-digit codes versus families versus comorbidity indicators (shared control features)
+    ctrl = ["age_ord", "number_inpatient", "number_emergency", "number_outpatient", "time_in_hospital", "num_medications",
+            "num_lab_procedures", "num_procedures", "number_diagnoses", "discharge_grp"]
+    codes = pd.DataFrame({f"dx{k}_code": tr_c[f"diag_{k}"].pipe(F.clean_dx).map(icd9_3digit).astype(object).where(tr_c[f"diag_{k}"].notna(), "Missing")
+                          for k in (1, 2, 3)})
+    exp = pd.concat([Xt, codes], axis=1)
+    fam, ind = ["dx1_family", "dx2_family", "dx3_family"], F.feature_blocks()["diagnosis"]
+    kind_of = {**kinds, **{c: "categorical" for c in codes.columns}}
+    variants = {"Controls only": ctrl, "Controls plus raw 3-digit codes": ctrl + list(codes.columns), "Controls plus families": ctrl + fam,
+                "Controls plus families and comorbidity indicators": ctrl + fam + ind, "Controls plus comorbidity indicators only": ctrl + ind}
+    res = {n: fe_eval.cv_evaluate(exp, yt, fold, {c: kind_of[c] for c in cols}, "logreg", min_frequency=0.002 if "raw" in n else 0.01)[0]
+           for n, cols in variants.items()}
+    DESIGN.append((D_DX, paired(res, "Controls only")))
+
+    # 5. Medication: individual drugs versus the derived block (shared control features)
+    ctrl = ["age_ord", "number_inpatient", "number_emergency", "number_outpatient", "time_in_hospital", "num_lab_procedures", "num_procedures",
+            "number_diagnoses", "discharge_grp", "num_medications", "change_bin"]
+    common, blk = [f"med_{d}" for d in F.COMMON_DRUGS], F.feature_blocks()["medication"]
+    variants = {"Controls only": ctrl, "Controls plus the 8 drug statuses": ctrl + common, "Controls plus the derived medication block": ctrl + blk,
+                "Controls plus both": ctrl + common + blk}
+    res = {n: fe_eval.cv_evaluate(Xt, yt, fold, {c: kinds[c] for c in cols}, "logreg")[0] for n, cols in variants.items()}
+    DESIGN.append((D_MED, paired(res, "Controls only")))
+
+    # 6. Interactions and composites on top of the engineered set C
+    kc, kd = F.feature_kinds(F.feature_set("C_engineered")), F.feature_kinds(F.feature_set("D_interactions"))
+    inter = F.feature_blocks()["interaction"]
+    comp = ["util_risk_level", "patient_complexity_score"]
+    runs = {"Engineered set C": kc, "C plus the 2 composites": {**kc, **F.feature_kinds(comp)},
+            "C plus the 10 products and flags": {**kc, **F.feature_kinds([f for f in inter if f not in comp])}, "C plus all 12 (set D)": kd}
+    res = {n: fe_eval.cv_evaluate(Xt, yt, fold, k, "logreg")[0] for n, k in runs.items()}
+    DESIGN.append((D_INT, paired(res, "Engineered set C")))
+
+    # 7. The selected set E, and the two tested alternatives that are not part of it, added back: one-hot age bands (no such
+    #    feature is registered) and the age-by-inpatient product (removed in step 66 as a copy of number_inpatient)
+    kinds_E = {c: kinds[c] for c in E}
+    exp = Xt.assign(age_band=tr_c["age"].astype(object))
+    k_band, k_prod = {"age_band": "categorical"}, F.feature_kinds(["ix_age_x_inpatient"])
+    runs = {"Selected set E": kinds_E, "E plus one-hot age bands": {**kinds_E, **k_band},
+            "E plus the age-by-inpatient product": {**kinds_E, **k_prod}, "E plus both": {**kinds_E, **k_band, **k_prod}}
+    res = {n: fe_eval.cv_evaluate(exp, yt, fold, k, "logreg")[0] for n, k in runs.items()}
+    DESIGN.append((D_ADD, paired(res, "Selected set E")))
+
+    # the fit of the selected set E must reproduce the saved cross-validation result of notebook fe_08
+    refit = res["Selected set E"]["roc_auc"].mean()
+
+DC = {(d, r["variant"]): r for d, rows in DESIGN for r in rows}                  # lookup for the text
+from report_helpers import sign                                     # signed number with a typographic minus
+
+
+def dget(decision, variant, field="delta"):
+    """One number of the design checks as text ('n/a' when the checks were skipped in draft mode)."""
+    r = DC.get((decision, variant))
+    if r is None:
+        return "n/a"
+    return sign(r[field]) if field == "delta" else (f"{r[field]}" if field in ("better", "n") else f"{r[field]:.4f}")
+```
+
+```{python}
+#| label: artefacts
+#| code-summary: "Result tables written by the feature-engineering notebooks (read, not recomputed)"
+TAB = ROOT / "reports" / "tables"
+ladder = pd.read_csv(TAB / "fe08_ladder.csv")
+topk = pd.read_csv(TAB / "fe08_top_k_nested.csv")
+perm = pd.read_csv(TAB / "fe08_permutation_importance.csv", index_col=0)
+sub = pd.read_csv(TAB / "fe08_subgroup_performance.csv")
+gain = pd.read_csv(TAB / "fe07_interaction_gain_logreg.csv", index_col=0)
+rare = pd.read_csv(TAB / "fe04_rare_level_threshold.csv")
+capcsv = pd.read_csv(TAB / "fe03_capping.csv", index_col=0)
+sens = pd.read_csv(PROC / "sensitivity_first_encounter.csv")
+LA = ladder.set_index(["model", "set"])
+# the saved ladder is rounded to 5 decimals; the first-encounter table holds the unrounded means for sets A, C and E
+_full = sens[sens["cohort"] == "all encounters"].set_index(["model", "set"])
+for _k in _full.index:
+    LA.loc[_k, ["roc_auc", "pr_auc"]] = _full.loc[_k, ["roc_auc", "pr_auc"]].to_numpy()
+if RUN_EXPERIMENTS:
+    assert abs(refit - LA.loc[("logreg", "E selected"), "roc_auc"]) < 5e-4, "re-fit of set E differs from the saved ladder"
+```
+
+```{python}
+#| label: key-numbers
+#| code-summary: "Key numbers: computed once here, then reused in the text"
+n_raw, n_cohort = len(raw), len(cohort)
+a_, e_ = LA.loc[("logreg", "A raw baseline")], LA.loc[("logreg", "E selected")]
+ag, eg = LA.loc[("lgbm", "A raw baseline")], LA.loc[("lgbm", "E selected")]
+sd_lo, sd_hi = LA["roc_sd"].min(), LA["roc_sd"].max()
+nf = lambda s: int((reg["available_at"] == s).sum())
+K = {
+    "n_raw": f"{n_raw:,}", "n_pat_raw": f"{raw['patient_nbr'].nunique():,}", "n_cols": str(raw.shape[1]),
+    "n_removed": f"{n_raw - n_cohort:,}", "n_cohort": f"{n_cohort:,}", "n_pat": f"{PART['cohort']['patients']:,}",
+    "rate": f"{PART['cohort']['rate']:.2f}",
+    "n_train": f"{PART['train']['rows']:,}", "n_train_pat": f"{PART['train']['patients']:,}",
+    "n_test": f"{PART['test']['rows']:,}", "n_test_pat": f"{PART['test']['patients']:,}",
+    "fold_min": f"{min(v['rows'] for v in FOLD.values()):,}", "fold_max": f"{max(v['rows'] for v in FOLD.values()):,}",
+    "n_feat": str(len(X.columns)), "n_blocks": str(reg["block"].nunique()), "n_E": str(len(E)), "n_removed_feat": str(len(dropped)),
+    "n65": str(N_STEP[65]), "n66": str(N_STEP[66]), "n67": str(N_STEP[67]), "n64": str(N_STEP[64]),
+    "n66_corr": str(N66_CORR), "n66_dup": str(N66_DUP),
+    "n_B": str(len(F.feature_set("B_cleaned"))), "n_C": str(len(F.feature_set("C_engineered"))), "n_D": str(len(F.feature_set("D_interactions"))),
+    "max_auc": f"{auc.max():.3f}", "max_auc_name": auc.idxmax(),
+    "n_adm": str(nf("At admission")), "n_stay": str(nf("During the stay")), "n_dis": str(nf("At discharge")),
+    "ladder_lr_A": f"{a_['roc_auc']:.4f}", "ladder_lr_E": f"{e_['roc_auc']:.4f}", "ladder_gb_A": f"{ag['roc_auc']:.4f}", "ladder_gb_E": f"{eg['roc_auc']:.4f}",
+    "d_lr": sign(e_["roc_auc"] - a_["roc_auc"]), "d_gb": sign(eg["roc_auc"] - ag["roc_auc"]), "sd_lo": f"{sd_lo:.3f}", "sd_hi": f"{sd_hi:.3f}",
+    "pr_base": f"{PART['train']['rate'] / 100:.3f}",
+    "top_perm": perm.index[0], "top_perm2": perm.index[1], "top_perm3": perm.index[2],
+    "perm_drop1": f"{perm['mean_drop'].iloc[0]:.3f}", "perm_drop2": f"{perm['mean_drop'].iloc[1]:.3f}",
+    "n_cols_E": str(len(F.make_preprocessor({c: kinds[c] for c in E}, scale=True).fit(Xt[E]).get_feature_names_out())),
+    "n_cols_A": str(len(F.make_preprocessor(F.BASELINE_KINDS, scale=True).fit(train.X_base).get_feature_names_out())),
+}
+```
+
+```{python}
+#| label: trace-data
+#| code-summary: "The actions of the EDA and how they were taken: numbers used in the rows below"
+n_removed, n_cohort_ = n_raw - n_cohort, n_cohort
+g_inv, g_inv_tr = int((cohort["gender"] == "Unknown/Invalid").sum()), int((tr_c["gender"] == "Unknown/Invalid").sum())
+w_rec = X["weight_recorded"].mean() * 100
+used = [m for m in MED_COLS if (cohort[m] == "No").mean() < 0.95]            # drugs prescribed in at least 5% of the encounters
+const = [m for m in MED_COLS if cohort[m].nunique() == 1]
+own = [c.removeprefix("med_") for c in X.columns if c.startswith("med_")]
+assert set(used) < set(own) and set(own) - set(used) == {"repaglinide"} and sorted(const) == ["citoglipton", "examide"]
+n_other_drugs = len(MED_COLS) - len(own) - len(const)
+repa = (cohort["repaglinide"] != "No").mean() * 100
+dm_same = bool((X["diabetes_med_bin"] == (X["n_active_meds"] > 0).astype(int)).all())
+assert dm_same
+rho_age = abs(rho.loc["age_ord", "age_mid"])
+assert rho_age > 0.999
+spec_share = Xt["medical_specialty"].value_counts(normalize=True)
+spec_levels, spec_kept = len(spec_share), int((spec_share >= 0.01).sum())
+lv = {c: X[c].nunique() for c in ("admission_type_grp", "admission_source_grp", "discharge_grp")}
+share_lv = lambda col, level: (X[col] == level).mean() * 100
+newborn = cohort["admission_type_id"] == 4
+assert (X.loc[newborn, "admission_type_grp"] == "Other/Unknown").all()
+n_newborn, n_newborn_old = int(newborn.sum()), int((newborn & (cohort["age"] != "[0-10)")).sum())
+miss_any = cohort[["payer_code", "medical_specialty", "race"]].isna().any(axis=1).mean() * 100
+rate_rng = f"{min(rates):.2f}" if f"{min(rates):.2f}" == f"{max(rates):.2f}" else f"{min(rates):.2f}–{max(rates):.2f}"
+chk = lambda f: f in E
+assert all(chk(f) for f in ("number_inpatient", "number_emergency", "prior_inpatient_3plus", "prior_emergency_2plus", "any_prior_outpatient", "diag3_missing"))
+assert all(not chk(f) for f in ("age_mid", "weight_recorded", "payer_missing", "specialty_missing", "race_missing", "diag2_missing", "dx_diabetes", "dx_cardiovascular"))
+n_dx_extra = len([f for f in reg.loc[reg["block"] == "diagnosis", "feature"]])
+fam_levels = X["dx1_family"].nunique()
+sd = lambda v: f"{v:.2f}"
+
+# --- 'Unknown' gender: is an imputed sex worth it? (row A2 and section 3.2) -------------------------------------------
+# Most frequent value versus a logistic regression that predicts the sex from set E without `gender` (training folds).
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline as _Pipe
+g_known = Xt["gender"].isin(["Female", "Male"]).to_numpy()
+g_y = (Xt.loc[g_known, "gender"] == "Male").astype(int).to_numpy()
+g_fold = np.asarray(fold)[g_known]
+g_cols = [c for c in E if c != "gender"]
+g_oof = np.zeros(len(g_y))
+for k in np.unique(g_fold):
+    inside = g_fold == k
+    g_pipe = _Pipe([("pre", F.make_preprocessor({c: kinds[c] for c in g_cols}, scale=True)), ("lr", LogisticRegression(max_iter=2000))])
+    g_pipe.fit(Xt.loc[g_known, g_cols][~inside], g_y[~inside])
+    g_oof[inside] = g_pipe.predict_proba(Xt.loc[g_known, g_cols][inside])[:, 1]
+g_mode = (g_y == 0).mean() * 100                                  # 'Female' is the most frequent value
+g_acc = ((g_oof >= 0.5).astype(int) == g_y).mean() * 100
+g_auc = roc_auc_score(g_y, g_oof)
+g_mcs = fe_eval.make_model("lgbm").get_params()["min_child_samples"]
+assert (g_y == 0).mean() > 0.5, "'Female' is no longer the most frequent value"
+assert g_acc - g_mode < 10, "the imputation model is now much better than the mode: revise the text on gender"
+assert g_inv_tr < g_mcs, "the 'Unknown' gender column is now large enough for a tree split: revise the text on gender"
+K.update({"g_inv": str(g_inv), "g_inv_tr": str(g_inv_tr), "g_inv_te": str(g_inv - g_inv_tr), "g_mode": f"{g_mode:.1f}",
+          "g_acc": f"{g_acc:.1f}", "g_auc": f"{g_auc:.2f}", "g_mcs": str(g_mcs)})
+
+TRACE = {
+    "a": ("Analysis set, outcome and prediction time", [
+        ("I will remove the encounters that ended in death or hospice care.",
+         f"`load_cohort()` removes the discharge codes {', '.join(map(str, sorted(CANNOT_RETURN)))} (expired and hospice). This removes {n_removed:,} encounters. {n_cohort_:,} encounters remain, and {PART['cohort']['rate']:.2f}% of them are positive.",
+         "Implemented", "`load_cohort`, `CANNOT_RETURN`"),
+        ("I will recode the three `Unknown/Invalid` gender rows as 'Unknown'. They can also be removed.",
+         f"The rows were recoded and not removed. `gender` has the levels Female, Male and Unknown ({g_inv} cohort rows, {g_inv_tr} in the training split). The one-hot encoder puts 'Unknown' in an 'infrequent' column. I did not impute a sex. A logistic regression predicts the sex correctly for {g_acc:.1f}% of the training rows, and the most frequent value ('Female') for {g_mode:.1f}%. A tree model needs {g_mcs} rows or more in a leaf. It therefore cannot use a column with {g_inv_tr} rows (@sec-prep).",
+         "Implemented", "`gender`"),
+        ("I will use `readmit_30` as the outcome. I will use `patient_nbr` only as the grouping key. Identifiers will not be predictors.",
+         "`readmit_30` is 1 when `readmitted` is `<30`. `encounter_id` and `patient_nbr` are only the row key and the grouping key. `assert_no_leakage()` rejects identifiers, the label and each column with `pt_` or `readmit` in its name. It runs on each feature matrix.",
+         "Implemented", "`assert_no_leakage`, `FORBIDDEN_EXACT`"),
+        ("The model will predict at discharge. It will not use the outcome, the identifiers or the patient-history aggregates.",
+         f"Each feature is built from its own row (stateless builders). When the rows are shuffled, all {len(X.columns)} features stay the same. The registry records when each feature becomes known: {nf('At admission')} at admission, {nf('During the stay')} during the stay and {nf('At discharge')} at discharge. None becomes known later. No patient-history feature exists. The largest univariate AUC of any feature is {auc.max():.3f} (`{auc.idxmax()}`). This is below the investigation threshold of 0.70.",
+         "Implemented", "`build_features`, `feature_dictionary`"),
+        ("Optional: a model that predicts at admission will use only the columns that are known at admission.",
+         f"This model was not built. The column `available_at` of the feature dictionary shows the {nf('At admission')} features that are known at admission. They can be used if this variant is necessary.",
+         "Open", "`feature_dictionary`"),
+    ]),
+    "b": ("Encoding and transformation", [
+        ("I will encode `change` and `diabetesMed` as 0/1. `diabetesMed` can be calculated from the drug columns.",
+         "The columns are `change_bin` and `diabetes_med_bin`. In each row, `diabetes_med_bin` is equal to 'at least one diabetes drug is active'.",
+         "Implemented", "`change_bin`, `diabetes_med_bin`"),
+        ("I will encode `age` as an integer from 0 to 9 or as the band midpoint.",
+         f"The features are `age_ord` (0–9) and `age_mid` (5, 15, …, 95). I removed `age_mid` during selection. It is a perfect copy of `age_ord` (Spearman correlation {rho_age:.2f}).",
+         "Implemented", "`age_ord`, `age_mid`"),
+        ("For linear models, I will also encode `age` as one-hot bands.",
+         f"I tested this. When age is the only input, one-hot bands change the ROC-AUC of logistic regression by {dget(D_AGE, 'One-hot age bands')} (better in {dget(D_AGE, 'One-hot age bands', 'better')} of {dget(D_AGE, 'One-hot age bands', 'n')} folds). The registry has no age-band feature. The final set therefore has the ordered code only. When the bands are added to the selected set, the ROC-AUC changes by {dget(D_ADD, 'E plus one-hot age bands')} (better in {dget(D_ADD, 'E plus one-hot age bands', 'better')} of {dget(D_ADD, 'E plus one-hot age bands', 'n')} folds). This is inside the noise between folds (@tbl-design).",
+         "Tested, not adopted", "`age_ord`"),
+        ("I will keep `None` in `A1Cresult` and `max_glu_serum` as a level of its own. I will not impute it.",
+         f"`a1c_status` and `glucose_status` have the levels 'Not measured', 'Normal' and the high levels. `a1c_measured` and `glu_measured` show if the test was done. Four nested indicators (`a1c_gt7`, `a1c_gt8`, `glu_gt200`, `glu_gt300`) show high results. I compared the adopted coding with median imputation of `None`. The ROC-AUC of logistic regression changes by {dget(D_NONE, "Category 'Not measured' (adopted)")} (@tbl-design).",
+         "Implemented", "`a1c_status`, `glucose_status`"),
+        (f"I will keep the drugs that are prescribed in 5% or more of the encounters ({len(used)} drugs) as four-level categories. I will remove the constant columns. I will summarise the other drugs.",
+         f"`med_<drug>` exists for {len(own)} drugs: the {len(used)} proposed drugs and `repaglinide`. `repaglinide` is prescribed in {repa:.1f}% of the encounters (I lowered the cut-off to about 1.5%). `examide` and `citoglipton` are constant and are not used. The other {n_other_drugs} drugs enter only through counts and classes (`n_active_meds`, `n_meds_up`, `n_meds_down`, `n_meds_steady`, `n_drug_classes`, `cls_*`).",
+         "Implemented differently", "`med_insulin`, `n_active_meds`, `n_drug_classes`"),
+        ("Nominal variables with few levels (`gender`, `race`, `payer_code`, admission type, admission source, discharge destination): I will put the unknown codes in one level, put rare levels together and use one-hot encoding.",
+         f"Admission type, admission source and discharge destination are in {lv['admission_type_grp']}, {lv['admission_source_grp']} and {lv['discharge_grp']} levels (`admission_type_grp`, `admission_source_grp`, `discharge_grp`). The pipeline uses one-hot encoding for all categorical features. Levels with less than 1% of the training rows go into one 'infrequent' level.",
+         "Implemented", "`discharge_grp`, `make_preprocessor`"),
+        ("`medical_specialty`: I will keep the most frequent levels, put the other levels together and keep 'Missing' separate.",
+         f"{spec_kept} of the {spec_levels} levels (including 'Missing') have 1% or more of the training rows. Each of them keeps its own column. The {spec_levels - spec_kept} rarer levels are put together.",
+         "Implemented", "`medical_specialty`, `make_preprocessor`"),
+        ("If target encoding is used, it will be fitted in the training folds only.",
+         f"Target encoding is not used. One-hot encoding with pooling of rare levels gives {K['n_cols_E']} model columns for the selected set. An encoding that depends on the outcome is therefore not necessary.",
+         "Implemented", "`make_preprocessor`"),
+        ("Skewed counts (`number_outpatient`, `number_emergency`, `number_inpatient`): I will cap the values at the 99.5th percentile. Then I will make bins or use log(1 + x).",
+         f"The pipeline caps all numeric features at the 99.5th percentile of the training data. I compared raw counts, log(1 + x) and band indicators. The log version changes the ROC-AUC by {dget(D_COUNTS, 'log(1 + count)')}. The band indicators alone change it by {dget(D_COUNTS, 'Band indicators only')} (@tbl-design). The final set therefore keeps the capped raw counts `number_inpatient` and `number_emergency`. It also keeps the indicators `prior_inpatient_3plus`, `prior_emergency_2plus` and `any_prior_outpatient`. I removed the log copies because they are redundant.",
+         "Implemented differently", "`QuantileCapper`, `log_number_inpatient`"),
+    ]),
+    "c": ("Missing data", [
+        ("`weight`: I will remove the column. I can keep an indicator.",
+         f"`weight` is not used. I built the indicator `weight_recorded` ({w_rec:.1f}% of the rows). I removed it later because its information is at the noise level.",
+         "Implemented", "`weight_recorded`"),
+        ("`medical_specialty`, `payer_code`: I will use an explicit 'Missing' level with an indicator. I will not delete rows.",
+         "Both columns have the level 'Missing'. I built the indicators `specialty_missing` and `payer_missing`. I removed them later because they are exact copies of that level.",
+         "Implemented", "`medical_specialty`, `payer_code`"),
+        ("`race`: I will not impute. I will keep a level of its own.",
+         "The level is called 'Missing' (the EDA proposed 'Unknown'). I built `race_missing` and removed it because it is a copy of that level.",
+         "Implemented", "`race`, `race_missing`"),
+        ("`diag_1`–`diag_3`: I will use the group 'Missing'.",
+         "The disease families have the level 'Missing'. I added the indicators `diag2_missing` (removed: almost constant) and `diag3_missing` (kept).",
+         "Implemented", "`dx1_family`, `diag3_missing`"),
+        ("Admission type, admission source, discharge destination: I will put the 'unknown' codes in one level.",
+         f"The unknown codes are in 'Other/Unknown' (admission type, {share_lv('admission_type_grp', 'Other/Unknown'):.1f}% of the rows), 'Unknown' (admission source, {share_lv('admission_source_grp', 'Unknown'):.1f}%) and 'Unknown' (discharge destination, {share_lv('discharge_grp', 'Unknown'):.1f}%).",
+         "Implemented", "`ADMISSION_TYPE_GRP`, `SOURCE_GRP`, `DISCHARGE_GRP`"),
+        ("All imputers and encoders will be fitted on the training folds only. The outcome will never be used to impute. I will not delete rows with a missing payer, specialty or race.",
+         f"Imputation and encoding are steps of the pipeline `make_preprocessor()`. They are fitted on the training part of each fold. The numeric features have no missing values. The median imputer is therefore only a safeguard. No row was deleted because of missing values. Otherwise, {miss_any:.0f}% of the encounters would be lost.",
+         "Implemented", "`make_preprocessor`"),
+    ]),
+    "d": ("Outliers and implausible values", [
+        ("I will cap extreme counts at the 99.5th percentile. I will not delete them.",
+         "`QuantileCapper(0.995)` learns the cap on the training data. The pipeline applies it (@tbl-caps). No row was deleted.",
+         "Implemented", "`QuantileCapper`"),
+        ("Nine 'Newborn' admissions of patients aged 10 or older (quality log): I will recode the admission type as unknown. The rows can also be removed.",
+         f"Admission type 4 ('Newborn') is not part of the grouping. These rows therefore go into 'Other/Unknown' ({n_newborn} cohort rows, {n_newborn_old} of them aged 10 or older). No row was removed.",
+         "Implemented", "`admission_type_grp`"),
+    ]),
+    "e": ("Diagnosis codes", [
+        ("I will put the ICD-9 codes in nine disease groups and 'Missing'. The raw codes will never be one-hot encoded.",
+         f"`dx1_family`, `dx2_family` and `dx3_family` have {fam_levels} levels (nine groups and 'Missing'). The raw codes are not features. Compared with no diagnosis information, the families add {dget(D_DX, 'Controls plus families')} ROC-AUC to logistic regression. The raw 3-digit codes add {dget(D_DX, 'Controls plus raw 3-digit codes')} (@tbl-design).",
+         "Implemented", "`dx1_family`, `icd9_group`"),
+        ("Summary features: I will create the group of the primary diagnosis, an indicator for a diabetes code and the number of circulatory diagnoses.",
+         f"I built `dx1_family` and `dx_diabetes`. I did not build a literal count of circulatory diagnoses. I built `dx_cardiovascular` (any circulatory code) and `n_dx_families` (number of different families) instead. Later, I removed `dx_diabetes` and `dx_cardiovascular` because they are at the noise level. I also added {len(F.DX_RULES) - 2} more ICD-9 indicators, `comorbidity_count` and four combinations (@sec-features).",
+         "Implemented differently", "`dx_diabetes`, `dx_cardiovascular`, `comorbidity_count`"),
+        ("I will keep the diagnosis codes as text and put them in groups with `icd9_group()`.",
+         "`clean_dx()` removes blanks, changes V and E codes to upper case and keeps missing values as missing. Then `icd9_group()` gives the family. The data had no formatting problems. The cleaning step therefore changes nothing today.",
+         "Implemented", "`clean_dx`, `icd9_group`"),
+    ]),
+    "f": ("Validation design and metrics", [
+        ("I will split the data by patient and stratify the split by the outcome. An assertion will show that no patient is in both the training data and the test data.",
+         f"`make_splits()` gives whole patients to the parts: 80% training and 20% test (sealed). Then it makes five folds in the training split. The function `group_stratified_folds()` replaces the scikit-learn splitters that the EDA named (`StratifiedGroupKFold`, `GroupShuffleSplit`). It uses a faster greedy assignment with the same two aims: no patient is in two parts, and each part has equal numbers of rows and positives. When the document is rendered, it asserts three facts. No patient is in both the test split and the training split. No patient is in both a fold and the rest of the training split. The positive rate is {rate_rng}% in each part (the difference is less than 0.01 percentage points).",
+         "Implemented differently", "`make_splits`, `group_stratified_folds`"),
+        ("Each imputer, encoder, scaler and feature-selection step will be fitted in the training folds only.",
+         "Capping, imputation, scaling and one-hot encoding are fitted on the training part of each fold. I applied the selection rules of steps 64–67 one time to the whole training split. I did not apply them in each fold. Only the analysis of the number of features that are necessary (@tbl-topk) ranks the features inside each fold. The cross-validated scores of the selected set are therefore a little too high. I did not use the test split.",
+         "Implemented differently", "`make_preprocessor`, `QuantileCapper`"),
+        ("I will not touch a final hold-out set until the end.",
+         "The test split is sealed. `ModelData.subset()` raises a `PermissionError` for it (checked when the document is rendered). This stage reads no rows or labels of the test split. Only the counts in @tbl-flow are shown.",
+         "Implemented", "`ModelData`"),
+        ("I will report confidence intervals from bootstrapping of patients, not rows.",
+         "I used this for the subgroup results. `subgroup_performance()` draws 200 bootstrap samples of patients (@fig-subgroups). The intervals for the final evaluation on the test split are not yet computed.",
+         "Implemented", "`subgroup_performance`"),
+        ("I will handle the class imbalance with class weights.",
+         "Both models use balanced class weights (`class_weight` is 'balanced'). I did not use resampling.",
+         "Implemented", "`make_model`"),
+        ("I will report ROC-AUC, PR-AUC against the baseline rate, recall and precision at a chosen threshold, and calibration. I will tune the decision threshold on the validation folds.",
+         "ROC-AUC, PR-AUC and the lift in the top decile are reported for each comparison. Recall and precision at a threshold, the threshold itself and the calibration depend on the final model. They are not yet computed.",
+         "Open", "`cv_evaluate`, `lift_at`"),
+        ("I will report the performance for age, gender and race groups with confidence intervals.",
+         "I scored the out-of-fold predictions of the LightGBM model on the selected set for each age band, gender and race. The scores have patient-bootstrap intervals (@fig-subgroups).",
+         "Implemented", "`subgroup_performance`"),
+    ]),
+    "g": ("Risks and limitations named in the EDA", [
+        ("Weak signal: I will judge models by PR-AUC and lift. I will not use accuracy.",
+         f"All comparisons use ROC-AUC, PR-AUC (the baseline is the positive rate, {PART['train']['rate'] / 100:.3f}) and the lift in the top decile. Accuracy is not used.",
+         "Implemented", "`lift_at`"),
+        ("Label noise, confounding, temporal validity: I will state the caveats. Feature importances will not be read as causal effects.",
+         "The caveats are in @sec-limitations. The importances in @fig-importance show what the fitted model uses. They do not show causal effects.",
+         "Implemented", "`permutation_importance_cv`"),
+        ("No dates and no hospital identifiers: patient-level cross-validation is the strongest check that is available.",
+         "All encounters of a patient stay together. As an extra check, I repeated the main comparison on the first encounter of each patient only (`encounter_id` gives the approximate order). The conclusion did not change (@tbl-sensitivity).",
+         "Implemented", "`first_encounter_mask`"),
+        ("Multiple comparisons: I will confirm subgroup findings and interaction findings on held-out data.",
+         "This is not yet possible because the test split is sealed. The findings of this report are descriptive. They are based on the training split.",
+         "Open", "`ModelData`"),
+    ]),
+}
+
+
+# --- every identifier in backticks must exist in the code, the data or the registry ---------------------------------------
+import fe_eval as _fe
+KNOWN = set(reg["feature"]) | set(raw.columns) | set(dir(F)) | set(dir(_fe)) | set(dir(sys.modules["eda_helpers"]))
+LITERALS = {"None", "NO", "Unknown", "Missing", "pt_", "readmit", "available_at", "GroupShuffleSplit", "PermissionError", "med_", "cls_",
+            "min_frequency", "class_weight", "ModelData", "sparse_output", "subset", "readmit_30"}
+
+
+def check_names(frame):
+    bad = set()
+    for cell in frame.astype(str).to_numpy().ravel():
+        for tok in re.findall(r"`([^`]+)`", cell):
+            base = re.sub(r"\(.*\)$", "", tok).removeprefix("ModelData.")
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_\-]*", base) and base not in KNOWN and base not in LITERALS:
+                bad.add(tok)
+    assert not bad, f"unknown names in a table: {sorted(bad)}"
+
+
+TRACE_ALL = pd.concat([pd.DataFrame(rows, columns=["action", "how", "status", "where"]).assign(group=title)
+                       for title, rows in TRACE.values()], ignore_index=True)
+check_names(TRACE_ALL[["action", "how", "where"]])
+STATUS = ["Implemented", "Implemented differently", "Tested, not adopted", "Open"]
+assert set(TRACE_ALL["status"]) <= set(STATUS)
+N_ACT = {s: int((TRACE_ALL["status"] == s).sum()) for s in STATUS}
+K.update({"n_actions": str(len(TRACE_ALL)), "n_impl": str(N_ACT["Implemented"]), "n_diff": str(N_ACT["Implemented differently"]),
+          "n_tested": str(N_ACT["Tested, not adopted"]), "n_open": str(N_ACT["Open"])})
+
+
+def trace_table(key):
+    title, rows = TRACE[key]
+    md_table(pd.DataFrame({"No.": [f"{key.upper()}{i}" for i in range(1, len(rows) + 1)], "Action proposed in the EDA": [r[0] for r in rows],
+                           "How it was done": [r[1] for r in rows], "Status": [r[2] for r in rows], "Where": [r[3] for r in rows]}),
+             widths=[0.7, 3.1, 6.2, 1.6, 2.4])
+```
+
+# Summary {.unnumbered}
+
+This report describes the feature-engineering stage. The exploratory data analysis (EDA) ended with a list of actions to do before modelling. This report follows each action and shows how it was done (@sec-trace). It describes the preparation of the data (@sec-prep). It defines the `{python} K["n_feat"]` features that were built (@sec-features and Appendix A). It documents the selection of a final set of `{python} K["n_E"]` features and the validation of this set (@sec-selection). The document computes counts, tables and figures when it is rendered. It uses the project code and the result tables that the feature-engineering notebooks saved (@sec-origin). The code behind each result is available under "Show code".
+
+* **Data and splits.** `{python} K["n_removed"]` encounters ended in death or hospice care, and I removed them. `{python} K["n_cohort"]` encounters of `{python} K["n_pat"]` patients remain, and `{python} K["rate"]`% of them are positive. The data were split by patient. `{python} K["n_train"]` encounters (`{python} K["n_train_pat"]` patients) form the training split with five validation folds. `{python} K["n_test"]` encounters (`{python} K["n_test_pat"]` patients) form a sealed test split. This stage never opens the test split. The positive rate is the same in each part (@tbl-flow).
+* **Actions of the EDA.** `{python} K["n_actions"]` actions were followed. `{python} K["n_impl"]` were done as proposed. `{python} K["n_diff"]` were done with a documented change. `{python} K["n_tested"]` was tested but not adopted. `{python} K["n_open"]` remain open for the modelling stage (@tbl-trace-status).
+* **Features.** `{python} K["n_feat"]` features were built in `{python} K["n_blocks"]` blocks. Each feature comes from the values of one encounter. `{python} K["n_E"]` features were kept and `{python} K["n_removed_feat"]` were removed. `{python} K["n65"]` are almost constant. `{python} K["n66"]` are copies of another feature. `{python} K["n67"]` have information at the noise level (@fig-funnel). No feature was removed for leakage. The largest univariate AUC of any feature is `{python} K["max_auc"]` (@fig-leakage).
+* **Main result.** The engineered features do not make the models more accurate than the raw columns by a measurable amount. The cross-validated ROC-AUC changes from `{python} K["ladder_lr_A"]` to `{python} K["ladder_lr_E"]` for logistic regression. It changes from `{python} K["ladder_gb_A"]` to `{python} K["ladder_gb_E"]` for LightGBM. The standard deviation between the five validation folds is `{python} K["sd_lo"]` to `{python} K["sd_hi"]` (@fig-ladder). The gain is different: the set has `{python} K["n_E"]` features, is documented and has no leakage. It has `{python} K["n_cols_E"]` model columns instead of `{python} K["n_cols_A"]`. The definitions are clinically readable (Appendix A).
+* **What the models use.** Permutation importance is highest for `{python} K["top_perm"]` (drop in ROC-AUC `{python} K["perm_drop1"]`), then `{python} K["top_perm2"]` (`{python} K["perm_drop2"]`) and `{python} K["top_perm3"]` (@fig-importance). Discrimination is clearly better for younger patients than for older patients (@fig-subgroups).
+* **Open.** Threshold tuning, calibration and the single evaluation on the sealed test split belong to the modelling stage (@sec-modelling).
+
+# Scope and methods {#sec-method}
+
+## Task and prediction time
+
+The task is to predict, at discharge, if a patient with diabetes is readmitted to hospital within 30 days. The outcome `readmit_30` is 1 when the variable `readmitted` is `<30`. It is 0 when `readmitted` is `>30` or `NO`. At discharge, all data from the stay are known. This includes the discharge destination and the diagnosis codes. The feature dictionary records the time when each feature becomes known (`available_at`). The EDA report describes the data set [@strack2014] and its quality problems.
+
+## Data flow and splits
+
+```{python}
+#| label: tbl-flow
+#| tbl-cap: "From the raw file to the training folds and the sealed test split."
+rng = lambda vals, fmt="{:,}": fmt.format(min(vals)) if fmt.format(min(vals)) == fmt.format(max(vals)) else f"{fmt.format(min(vals))}–{fmt.format(max(vals))}"
+rows = [
+    ("Raw file", f"{n_raw:,}", f"{raw['patient_nbr'].nunique():,}", f"{int((raw['readmitted'] == '<30').sum()):,}", f"{(raw['readmitted'] == '<30').mean() * 100:.2f}%"),
+    ("Modelling cohort (death and hospice discharges removed)", f"{PART['cohort']['rows']:,}", f"{PART['cohort']['patients']:,}", f"{PART['cohort']['pos']:,}", f"{PART['cohort']['rate']:.2f}%"),
+    ("Training split (80% of the patients)", f"{PART['train']['rows']:,}", f"{PART['train']['patients']:,}", f"{PART['train']['pos']:,}", f"{PART['train']['rate']:.2f}%"),
+    ("Test split (20% of the patients, sealed)", f"{PART['test']['rows']:,}", f"{PART['test']['patients']:,}", f"{PART['test']['pos']:,}", f"{PART['test']['rate']:.2f}%"),
+    ("Each of the five validation folds of the training split", rng([v["rows"] for v in FOLD.values()]), rng([v["patients"] for v in FOLD.values()]),
+     rng([v["pos"] for v in FOLD.values()]), rng([v["rate"] for v in FOLD.values()], "{:.2f}") + "%"),
+]
+md_table(pd.DataFrame(rows, columns=["Stage", "Encounters", "Patients", "Positive", "Positive rate"]), widths=[5.4, 1.5, 1.5, 1.4, 1.5], align=["l", "r", "r", "r", "r"])
+```
+
+The split is by patient. All encounters of a patient are in the same part. `make_splits()` first puts the patients in five equal parts. One part becomes the test split. Then it divides the remaining patients into five validation folds. It places patients with many encounters first. It puts each patient in the part that has the smallest difference from the target numbers of rows and positives. The assignment is deterministic (seed 42). It is saved in `data/processed/splits.csv`. When the document is rendered, it asserts three facts. No patient is in both the test split and the training split. No patient is in both a validation fold and the rest of the training split. The positive rate is the same to two decimals in each part.
+
+## Rules that keep the pipeline free of leakage
+
+* **Stateless builders.** The functions that create features read only the values of the encounter itself. They never read the values of other encounters of the same patient. They can therefore be applied to the whole cohort before the split. When the document is rendered, it confirms that a change of the row order does not change any feature.
+* **Fitted steps inside the pipeline.** Some steps learn from data: the cap at the 99.5th percentile, the imputation, the scaling of the linear model and the pooling of rare levels. Each of these steps is part of a scikit-learn pipeline [@pedregosa2011]. The pipeline is fitted on the training part of each fold only.
+* **Guard.** `assert_no_leakage()` rejects identifiers, the label and each column with a name like a patient-history aggregate. It checks each feature matrix.
+* **Sealed test split.** `ModelData.subset("test")` raises an error. The split stays sealed until I open it on purpose in the modelling stage.
+
+## Models and metrics
+
+Two models are measuring instruments for the comparisons. They are not final models. A regularised logistic regression represents linear models. LightGBM [@ke2017] represents tree ensembles. Both models use balanced class weights. Their settings are fixed (@tbl-models). Each comparison uses the five patient-grouped validation folds of the training split. The metrics are the area under the ROC curve (ROC-AUC), the area under the precision–recall curve (PR-AUC) and the lift in the top decile. The lift is the positive rate among the 10% highest scores, divided by the overall rate. I compared alternatives by their *paired* difference in each fold. Next to the mean difference, I report the number of folds in which the alternative is better. The reason is that the standard deviation between folds is of the same size as most differences.
+
+```{python}
+#| label: tbl-models
+#| tbl-cap: "The two models used to compare feature sets, and the preprocessing that each receives."
+lr, gb = fe_eval.make_model("logreg").get_params(), fe_eval.make_model("lgbm").get_params()
+md_table(pd.DataFrame([
+    ("Logistic regression", f"L2 penalty, inverse regularisation strength C = {lr['C']}, balanced class weights, at most {lr['max_iter']} iterations.",
+     "Numeric features capped at the training 99.5th percentile, median-imputed and standardised; binary and ordinal features imputed with the most frequent value and standardised; categorical features one-hot encoded."),
+    ("LightGBM", f"{gb['n_estimators']} trees, learning rate {gb['learning_rate']}, {gb['num_leaves']} leaves per tree, at least {gb['min_child_samples']} encounters per leaf, row sampling {gb['subsample']}, column sampling {gb['colsample_bytree']}, L2 penalty {gb['reg_lambda']}, balanced class weights.",
+     "The same, without standardisation."),
+], columns=["Model", "Settings", "Preprocessing"]), widths=[2, 5.5, 5.5])
+```
+
+## Origin of the numbers {#sec-origin}
+
+The document recomputes most numbers when it is rendered. These are the cohort, the splits, the registry of features, the selection rules of steps 64–66, the cut-offs, the caps and the logistic-regression comparisons of @sec-checks. The other results come from the long cross-validation runs of the notebooks `fe_01` to `fe_08` (45 to 60 minutes). These are the LightGBM comparisons, the permutation importance, the ranking inside each fold, the bootstrap intervals, the mutual information of step 67 and the interaction gains. The document reads them from the tables that the notebooks saved in `reports/tables/` and `data/processed/`. The document checks that these tables agree with the code. The saved feature table and splits are equal to the rebuilt ones. The saved selection is equal to the replayed one. A new fit of the selected set gives the saved cross-validation result.
+
+# Actions proposed in the EDA and how they were taken {#sec-trace}
+
+The EDA report gives a list of actions. They are in its section "Actions to do before modelling", in the data-quality log, and in the sections on leakage and on limitations. The tables of this section repeat each action. They show how I did the action in the feature-engineering stage. Four statuses are used:
+
+* **Implemented**: the action was done as proposed.
+* **Implemented differently**: the action was done with a change. The table describes the change.
+* **Tested, not adopted**: the alternative was evaluated. It is not part of the final feature set.
+* **Open**: the action belongs to the modelling stage. It is not done yet.
+
+## Analysis set, outcome and prediction time
+
+```{python}
+#| label: tbl-trace-a
+#| tbl-cap: "Actions on the analysis set, the outcome and the prediction time."
+trace_table("a")
+```
+
+## Encoding and transformation
+
+```{python}
+#| label: tbl-trace-b
+#| tbl-cap: "Actions on the encoding and transformation of variables."
+trace_table("b")
+```
+
+## Missing data
+
+```{python}
+#| label: tbl-trace-c
+#| tbl-cap: "Actions on missing and unknown values."
+trace_table("c")
+```
+
+## Outliers
+
+```{python}
+#| label: tbl-trace-d
+#| tbl-cap: "Actions on extreme and implausible values."
+trace_table("d")
+```
+
+## Diagnosis codes
+
+```{python}
+#| label: tbl-trace-e
+#| tbl-cap: "Actions on the diagnosis codes."
+trace_table("e")
+```
+
+## Validation design and metrics
+
+```{python}
+#| label: tbl-trace-f
+#| tbl-cap: "Actions on the validation design and the metrics."
+trace_table("f")
+```
+
+## Risks and limitations
+
+```{python}
+#| label: tbl-trace-g
+#| tbl-cap: "Actions that follow from the risks and limitations named in the EDA."
+trace_table("g")
+```
+
+## Overview
+
+```{python}
+#| label: tbl-trace-status
+#| tbl-cap: "Status of the actions of the EDA, by topic."
+ov = TRACE_ALL.groupby(["group", "status"]).size().unstack(fill_value=0).reindex(columns=STATUS, fill_value=0)
+ov = ov.loc[[t for t, _ in TRACE.values()]]
+ov.loc["All topics"] = ov.sum()
+ov["Total"] = ov.sum(axis=1)
+md_table(ov.reset_index().rename(columns={"group": "Topic"}), widths=[5, 1.6, 2.1, 2, 1, 1], align=["l", "r", "r", "r", "r", "r"])
+```
+
+# Data preparation {#sec-prep}
+
+This section describes what I did to the data before I built any feature or fitted any model.
+
+```{python}
+#| label: prep-numbers
+#| code-summary: "Numbers used in the text of this section"
+maps = {"Admission type": ("admission_type_id", "admission_type_grp"), "Admission source": ("admission_source_id", "admission_source_grp"),
+        "Discharge destination": ("discharge_disposition_id", "discharge_grp")}
+
+
+# Cramér's V with the outcome (bias-corrected, helper of src/eda_helpers.py) for the raw codes and for the groups
+CV = {src: (cramers_v(tr_c[src].astype(str), yt), cramers_v(Xt[grp], yt)) for src, grp in maps.values()}
+gi = pd.read_csv(ROOT / "reports" / "tables" / "fe04_grouping_information.csv", index_col=0)
+for src, (v_raw, v_grp) in CV.items():                                  # agrees with the table saved by notebook fe_04
+    assert abs(v_raw - gi.loc[src, "cramers_v_raw"]) < 0.0015 and abs(v_grp - gi.loc[src, "cramers_v_grouped"]) < 0.0015, src
+n_dx = [cohort[c].nunique() for c in DIAG_COLS]
+K.update({"v_type": f"{CV['admission_type_id'][0]:.3f} to {CV['admission_type_id'][1]:.3f}", "v_source": f"{CV['admission_source_id'][0]:.3f} to {CV['admission_source_id'][1]:.3f}",
+          "v_disch": f"{CV['discharge_disposition_id'][0]:.3f} to {CV['discharge_disposition_id'][1]:.3f}",
+          "n_dx_min": str(min(n_dx)), "n_dx_max": str(max(n_dx)), "n_drugs": str(len(MED_COLS)), "n_own": str(len(own)), "n_const": str(len(const)),
+          "n_other": str(n_other_drugs), "long_stay": f"{X['long_stay'].mean() * 100:.0f}", "dx_cap": f"{X['diagnoses_at_cap'].mean() * 100:.0f}"})
+```
+
+## Columns and their fate
+
+The raw file has `{python} K["n_cols"]` columns. @tbl-columns shows what happened to each group of columns. It also shows how many of the `{python} K["n_feat"]` features use at least one column of the group.
+
+```{python}
+#| label: tbl-columns
+#| tbl-cap: "The raw columns by group: treatment, number of features built from them, and number of those features in the final set. A feature that combines columns of more than one group (for example, an interaction) is counted in each group."
+COLGROUPS = [
+    ("Identifiers", ID_COLS, "Row key and grouping key for the splits; never a feature."),
+    ("Outcome", ["readmitted"], "Converted to the binary outcome `readmit_30`; never a feature."),
+    ("`weight`", ["weight"], "Not used because almost all values are missing. Only the indicator `weight_recorded` is built."),
+    ("Demographics", ["race", "gender", "age"], "Explicit levels for unknown race and gender. Age as an ordered code and as a band midpoint."),
+    ("Payer and admitting specialty", ["payer_code", "medical_specialty"], "Explicit 'Missing' level. The encoder puts rare levels together. Missing indicators are built."),
+    ("Admission and discharge codes", CODE_COLS, "Numeric codes are put in a few levels with clinical meaning (@tbl-groups)."),
+    ("Stay and clinical activity", ["time_in_hospital", "num_lab_procedures", "num_procedures", "num_medications", "number_diagnoses"],
+     "Kept as counts and capped. Rates for each day, threshold indicators and a complexity score are added."),
+    ("Prior utilisation", ["number_outpatient", "number_emergency", "number_inpatient"],
+     "Kept as capped counts. A total, indicators, logarithms, an emergency share and a risk level are added."),
+    ("Diagnoses", DIAG_COLS, "Disease families and ICD-9 comorbidity indicators. The raw codes are not used."),
+    ("Laboratory results", ["max_glu_serum", "A1Cresult"], "Status category ('Not measured' is a level), measured indicator and nested threshold indicators."),
+    ("Diabetes medication", MED_COLS + ["change", "diabetesMed"],
+     "Eight drugs keep their four-level status. Two constant columns are not used. The other drugs enter through counts and classes. `change` and `diabetesMed` become 0/1 indicators."),
+]
+assert sorted(sum((cols for _, cols, _ in COLGROUPS), [])) == sorted(raw.columns), "each column must belong to exactly one group"
+SRC = {f: set(s.split(", ")) for f, s in zip(reg["feature"], reg["source_columns"])}
+rows = []
+for name, cols, how in COLGROUPS:
+    uses = [f for f in SRC if SRC[f] & set(cols)]
+    rows.append((name, len(cols), how, len(uses), sum(f in E for f in uses)))
+md_table(pd.DataFrame(rows, columns=["Raw columns", "Number", "Treatment", "Features built", "In final set"]),
+         widths=[2.6, 1, 6.2, 1.3, 1.3], align=["l", "r", "l", "r", "r"])
+```
+
+## Missing and unknown values
+
+```{python}
+#| label: tbl-missing
+#| tbl-cap: "Missing and unknown values in the modelling cohort, and how each is treated."
+pct = lambda s: f"{s.mean() * 100:.1f}%" if s.mean() >= 0.001 else f"{s.sum()} rows"
+hid = lambda c: cohort[c].isin(UNKNOWN_CODES[c])
+none_a, none_g = cohort["A1Cresult"] == "None", cohort["max_glu_serum"] == "None"
+md_table(pd.DataFrame([
+    ("`weight`", pct(cohort["weight"].isna()), "Not used.", "`weight_recorded`"),
+    ("`medical_specialty`", pct(cohort["medical_specialty"].isna()), "Level 'Missing'. Rare levels are put together. Indicator built.", "`medical_specialty`, `specialty_missing`"),
+    ("`payer_code`", pct(cohort["payer_code"].isna()), "Level 'Missing'. Rare levels are put together. Indicator built.", "`payer_code`, `payer_missing`"),
+    ("`race`", pct(cohort["race"].isna()), "Level 'Missing'. No imputation.", "`race`, `race_missing`"),
+    ("`diag_1`", pct(cohort["diag_1"].isna()), "Family 'Missing'.", "`dx1_family`"),
+    ("`diag_2`", pct(cohort["diag_2"].isna()), "Family 'Missing'. Indicator built.", "`dx2_family`, `diag2_missing`"),
+    ("`diag_3`", pct(cohort["diag_3"].isna()), "Family 'Missing'. Indicator built.", "`dx3_family`, `diag3_missing`"),
+    ("`admission_type_id` (codes 5, 6, 8: not available, NULL, not mapped)", pct(hid("admission_type_id")), "Put in 'Other/Unknown' with the other rare types.", "`admission_type_grp`"),
+    ("`admission_source_id` (codes 9, 15, 17, 20, 21)", pct(hid("admission_source_id")), "Put in 'Unknown'.", "`admission_source_grp`"),
+    ("`discharge_disposition_id` (codes 18, 25, 26)", pct(hid("discharge_disposition_id")), "Put in 'Unknown'.", "`discharge_grp`"),
+    ("`A1Cresult` = `None` (test not performed)", pct(none_a), "Not a missing value. Level 'Not measured' and an indicator.", "`a1c_status`, `a1c_measured`"),
+    ("`max_glu_serum` = `None` (test not performed)", pct(none_g), "Not a missing value. Level 'Not measured' and an indicator.", "`glucose_status`, `glu_measured`"),
+    ("`gender` = `Unknown/Invalid`", pct(cohort["gender"] == "Unknown/Invalid"), "Level 'Unknown'. The row is kept.", "`gender`"),
+], columns=["Variable", "Share of encounters", "Treatment", "Resulting features"]), widths=[4.2, 1.5, 4.4, 3.1], align=["l", "r", "l", "l"])
+```
+
+The numeric features have no missing values. A median imputer is part of the pipeline as a safeguard for future data. It is fitted on the training folds only.
+
+Three encounters have the gender `Unknown/Invalid` (`{python} K["g_inv_tr"]` in the training split, `{python} K["g_inv_te"]` in the test split). Each of these patients has only one encounter. Thus, no other record gives the sex. I kept the level 'Unknown' and did not impute a sex. The one-hot encoder puts this level in a third 'infrequent' column, next to the columns for Female and Male. An imputation does not give reliable information. The most frequent value ('Female') is correct for `{python} K["g_mode"]`% of the training rows with a known sex. A logistic regression that uses the other features of set E is correct for `{python} K["g_acc"]`% (AUC `{python} K["g_auc"]`, five grouped folds). An imputed value is therefore almost a guess. The third column also has no effect on a tree model. LightGBM needs `{python} K["g_mcs"]` rows or more in a leaf, and the column has `{python} K["g_inv_tr"]` training rows. In a linear model, the column changes the prediction only for these `{python} K["g_inv_tr"]` training rows and the `{python} K["g_inv_te"]` test row. For this reason, I kept the column and did not assign a sex that is possibly wrong.
+
+## Grouping of the coded variables
+
+The three coded variables have many codes. Several of the codes have the same meaning (`IDS_mapping.csv` lists 'NULL', 'Not Available' and 'Not Mapped' separately). I put the codes in a few levels (@tbl-groups). The grouping loses little information about the outcome. I computed Cramér's V between the variable and the outcome on the training data. When the groups replace the raw codes, Cramér's V changes from `{python} K["v_type"]` for the admission type, from `{python} K["v_source"]` for the admission source and from `{python} K["v_disch"]` for the discharge destination.
+
+```{python}
+#| label: tbl-groups
+#| tbl-cap: "Grouping of admission type, admission source and discharge destination: resulting levels, the original codes they contain and their size in the modelling cohort."
+rows = []
+small = lambda p: f"{p:.1f}%" if p >= 0.05 else "<0.1%"
+for name, (src, grp) in maps.items():
+    t = pd.DataFrame({"code": cohort[src], "level": X[grp]})
+    for i, (level, g) in enumerate(sorted(t.groupby("level"), key=lambda kv: -len(kv[1]))):
+        rows.append((name if i == 0 else "", level, ", ".join(str(c) for c in sorted(g["code"].unique())), f"{len(g):,}", small(len(g) / len(t) * 100)))
+md_table(pd.DataFrame(rows, columns=["Variable", "Level", "Original codes", "Encounters", "Share"]), widths=[2.2, 2.6, 5.2, 1.4, 1.2], align=["l", "l", "l", "r", "r"])
+```
+
+## Disease families and comorbidity indicators
+
+The primary diagnosis and the two further diagnoses each have `{python} K["n_dx_min"]` to `{python} K["n_dx_max"]` different ICD-9 codes. `clean_dx()` standardises them. Then they go in the nine disease groups of @strack2014 and the level 'Missing' (@tbl-families). I derived eleven indicators from ICD-9 ranges (@tbl-dx-rules). The ranges and the list of comorbidities come from general knowledge of ICD-9-CM. A clinician has not reviewed them. They are therefore approximate.
+
+```{python}
+#| label: tbl-families
+#| tbl-cap: "The ten diagnosis families and the share of primary diagnoses in each (training split)."
+FAMILY = [("Circulatory", "390–459, 785", ["428", "785", "401.9"]), ("Respiratory", "460–519, 786", ["486", "786"]),
+          ("Digestive", "520–579, 787", ["560", "787"]), ("Genitourinary", "580–629, 788", ["599", "788"]),
+          ("Musculoskeletal", "710–739", ["715"]), ("Injury", "800–999", ["820"]), ("Neoplasms", "140–239", ["199"]),
+          ("Diabetes", "250.xx", ["250.83"]), ("Other", "all remaining codes, including V and E codes", ["V57", "E909", "300"])]
+for fam_name, _, examples in FAMILY:
+    assert all(icd9_group(c) == fam_name for c in examples), fam_name        # the boundaries stated here are the ones of the code
+assert icd9_group(np.nan) == "Missing"
+share = Xt["dx1_family"].value_counts(normalize=True) * 100
+rows = [(n, c, f"{share.get(n, 0):.1f}%") for n, c, _ in FAMILY] + [("Missing", "no code recorded", f"{share.get('Missing', 0):.2f}%")]
+md_table(pd.DataFrame(rows, columns=["Family", "ICD-9 codes", "Primary diagnoses"]), widths=[3, 6, 2.5], align=["l", "l", "r"])
+```
+
+```{python}
+#| label: tbl-dx-rules
+#| tbl-cap: "Comorbidity indicators derived from the three diagnosis codes: ICD-9 range and share of the modelling cohort."
+MEANING = {"diabetes": "Any diabetes code (250.xx)", "diabetes_complicated": "Diabetes with complications (250.1x–250.9x)",
+           "cardiovascular": "Diseases of the circulatory system", "heart_failure": "Heart failure", "ischemic_heart": "Ischaemic heart disease",
+           "hypertension": "Hypertensive disease", "cerebrovascular": "Cerebrovascular disease", "renal": "Kidney disease, including acute and chronic failure",
+           "chronic_respiratory": "Chronic bronchitis, emphysema, asthma and related", "neoplasm": "Neoplasms", "obesity": "Obesity (278.0x)"}
+assert set(MEANING) == set(F.DX_RULES)
+rows = [(f"`dx_{n}`", f"{lo:g} ≤ code < {hi:g}", MEANING[n], f"{X['dx_' + n].mean() * 100:.1f}%") for n, (lo, hi) in F.DX_RULES.items()]
+md_table(pd.DataFrame(rows, columns=["Indicator", "ICD-9 range", "Meaning", "Cohort"]), widths=[3, 3, 5.5, 1.2], align=["l", "l", "l", "r"])
+```
+
+`comorbidity_count` (0 to 7) counts seven of these conditions: heart failure, ischaemic heart disease, cerebrovascular disease, kidney disease, chronic respiratory disease, neoplasm and diabetes with complications. It measures the comorbidity burden, as the Charlson index does [@charlson1987]. But it uses only the three recorded diagnoses. I added four combinations: diabetes with cardiovascular disease, diabetes with kidney disease, cardiovascular with kidney disease, and three or more of the major comorbidities.
+
+## Numeric features: extreme values
+
+Extreme counts are possible but rare (@tbl-caps). I capped them and did not delete them. `QuantileCapper` limits each numeric feature to its 99.5th percentile. It learns the percentile on the training data inside the pipeline. The document recomputes the table on the whole training split. The table agrees with the table that notebook `fe_03` saved.
+
+```{python}
+#| label: tbl-caps
+#| tbl-cap: "Capping at the 99.5th percentile of the training split: cap, maximum, rows capped and skewness before and after."
+cap_cols = list(capcsv.index)
+rows = []
+for c in cap_cols:
+    cap = Xt[c].quantile(0.995)
+    n_above = int((Xt[c] > cap).sum())
+    assert np.isclose(cap, capcsv.loc[c, "cap_p99.5 (train)"]) and n_above == capcsv.loc[c, "rows_capped"], f"cap table differs from the saved one: {c}"
+    rows.append((f"`{c}`", f"{cap:g}", f"{Xt[c].max():g}", f"{n_above:,}", f"{Xt[c].skew():.2f}", f"{Xt[c].clip(upper=cap).skew():.2f}"))
+md_table(pd.DataFrame(rows, columns=["Feature", "Cap", "Maximum", "Rows capped", "Skewness before", "Skewness after"]),
+         widths=[3.6, 1, 1.2, 1.4, 1.6, 1.6], align=["l", "r", "r", "r", "r", "r"])
+```
+
+## Preprocessing inside the pipeline
+
+Each feature has one of four kinds. The kind is fixed when the feature is built. The kinds are numeric (counts and measurements), ordinal (small ordered integers such as scores), binary (0/1) and categorical (text levels). `make_preprocessor()` treats each kind in a different way (@tbl-pipeline). It fits all of its steps on the training part of each fold.
+
+```{python}
+#| label: tbl-pipeline
+#| tbl-cap: "Preprocessing by kind of feature: number of features built (set D, 113 features) and kept (set E), and the steps applied."
+steps = {"numeric": "Cap at the training 99.5th percentile. Impute missing values with the median. Standardise (logistic regression only).",
+         "ordinal": "Impute missing values with the most frequent value. Standardise (logistic regression only).",
+         "binary": "Impute missing values with the most frequent value. Standardise (logistic regression only).",
+         "categorical": "Impute missing values with the level 'Missing'. Use one-hot encoding. Levels with less than 1% of the training rows go into one 'infrequent' level. Unseen levels are infrequent."}
+md_table(pd.DataFrame([(k.capitalize(), int(KIND_ALL.get(k, 0)), int(KIND_E.get(k, 0)), v) for k, v in steps.items()],
+                      columns=["Kind", "Built", "Kept", "Steps"]), widths=[1.6, 1, 1, 9.5], align=["l", "r", "r", "l"])
+```
+
+I chose the pooling threshold of 1% from a sweep with the cleaned feature set and logistic regression (@tbl-rare). The ROC-AUC changes by only `{python} f"{rare['roc_auc'].max() - rare['roc_auc'].min():.4f}"` for thresholds from 0.1% to 5%. The number of model columns decreases from `{python} f"{int(rare['output_columns'].iloc[0])}"` to `{python} f"{int(rare['output_columns'].iloc[-1])}"`. The threshold of 1% gives `{python} f"{int(rare.loc[rare['min_frequency'] == 0.01, 'output_columns'].iloc[0])}"` columns.
+
+```{python}
+#| label: tbl-rare
+#| tbl-cap: "Rare-level threshold: number of model columns and cross-validated performance of logistic regression with the cleaned feature set (set B)."
+md_table(pd.DataFrame({"Levels below": [f"{v:.1%}" for v in rare["min_frequency"]], "Model columns": rare["output_columns"].astype(int),
+                       "ROC-AUC (mean ± sd)": [f"{a:.4f} ± {s:.4f}" for a, s in zip(rare["roc_auc"], rare["roc_auc_sd"])],
+                       "PR-AUC": [f"{v:.4f}" for v in rare["pr_auc"]]}), widths=[2, 2, 3.5, 2], align=["r", "r", "r", "r"])
+```
+
+# Features built {#sec-features}
+
+## Overview
+
+The registry in `src/features.py` has `{python} K["n_feat"]` features in `{python} K["n_blocks"]` blocks. The base block and the utilisation, complexity, diagnosis and medication blocks together form the engineered set C (`{python} K["n_C"]` features). The interaction block completes set D (`{python} K["n_D"]` features). The selection in @sec-selection gives the final set E (`{python} K["n_E"]` features; @tbl-blocks). The base block alone is the cleaned set B (`{python} K["n_B"]` features). Appendix A gives the definition and the status of each feature.
+
+```{python}
+#| label: tbl-blocks
+#| tbl-cap: "The feature blocks: content, and number of features built, kept and removed."
+BLOCK_TEXT = {
+    "base": "Cleaned original variables: the eight counts, age code and midpoint, gender, race, payer, specialty, the three grouped administrative variables, HbA1c and glucose (status and six indicators), `change_bin`, `diabetes_med_bin`, six indicators for missing values, three diagnosis families and the status of eight drugs.",
+    "utilization": "Visits in the prior year: total, five threshold indicators, four logarithms and the emergency share.",
+    "complexity": "Intensity of the stay: laboratory tests, procedures and medications for each day, five threshold flags and `complexity_score`.",
+    "diagnosis": "Based on ICD-9: eleven indicators, `comorbidity_count`, `n_dx_families`, `dx1_is_diabetes` and four combinations.",
+    "medication": "Treatment: counts of active drugs and of dose changes, five drug classes, insulin and oral-agent indicators, `n_drug_classes`, `polytherapy` and `regimen_complexity`.",
+    "interaction": "Ten products and flags of two variables, and the two composites `util_risk_level` and `patient_complexity_score`.",
+}
+NAME_BLOCK = {"base": "Base", "utilization": "Utilisation", "complexity": "Complexity", "diagnosis": "Diagnosis", "medication": "Medication", "interaction": "Interaction"}
+b = BLOCKS.reindex(list(BLOCK_TEXT))
+rows = [(NAME_BLOCK[k], BLOCK_TEXT[k], int(b.loc[k].sum()), int(b.loc[k, "kept"]), int(b.loc[k, "removed"])) for k in BLOCK_TEXT]
+rows.append(("All blocks", "", int(b.to_numpy().sum()), int(b["kept"].sum()), int(b["removed"].sum())))
+check_names(pd.DataFrame(rows))
+md_table(pd.DataFrame(rows, columns=["Block", "Content", "Built", "Kept", "Removed"]), widths=[1.8, 8.6, 1, 1, 1.2], align=["l", "l", "r", "r", "r"])
+```
+
+Each feature is built from the values of one encounter. The feature dictionary (`data/processed/feature_dictionary.csv`) stores the reason for each feature. It also stores the definition, the source columns and the final status. The paragraphs below describe the rules for the blocks that are less clear.
+
+## Complexity block
+
+The five flags use fixed cut-offs (@tbl-cutoffs). `complexity_score` is the sum of the flags (0 to 5). The cut-offs for the number of medications and for the number of laboratory procedures are equal to the 75th percentile of the cohort. The other two cut-offs are round numbers. They mark `{python} K["long_stay"]`% of the encounters (a stay of seven days or more) and `{python} K["dx_cap"]`% of the encounters (nine diagnoses or more). They use no information about the outcome. But I computed them on the whole cohort. This includes rows that are later in the test split.
+
+```{python}
+#| label: tbl-cutoffs
+#| tbl-cap: "Threshold flags of the complexity block: rule, 75th percentile of the variable in the cohort, and share of encounters with the flag."
+p75 = lambda c: cohort[c].quantile(0.75)
+rows = [("`any_procedure`", "at least one procedure other than laboratory tests", "–", X["any_procedure"].mean()),
+        ("`many_meds`", f"{F.P75_MEDS} or more distinct medications", f"{p75('num_medications'):g}", X["many_meds"].mean()),
+        ("`many_labs`", f"{F.P75_LABS} or more laboratory procedures", f"{p75('num_lab_procedures'):g}", X["many_labs"].mean()),
+        ("`long_stay`", f"{F.LONG_STAY_DAYS} or more days in hospital", f"{p75('time_in_hospital'):g}", X["long_stay"].mean()),
+        ("`diagnoses_at_cap`", f"{F.DX_CAP} or more diagnoses entered", f"{p75('number_diagnoses'):g}", X["diagnoses_at_cap"].mean())]
+assert p75("num_medications") == F.P75_MEDS and p75("num_lab_procedures") == F.P75_LABS
+md_table(pd.DataFrame([(a, b_, c, f"{d * 100:.1f}%") for a, b_, c, d in rows], columns=["Flag", "Rule", "75th percentile", "Flagged"]),
+         widths=[2.6, 5, 1.8, 1.4], align=["l", "l", "r", "r"])
+```
+
+## Medication block
+
+The data have `{python} K["n_drugs"]` drug columns. `{python} K["n_own"]` drugs keep their four-level status (`med_<drug>`). `{python} K["n_const"]` columns are constant and are not used. The other `{python} K["n_other"]` drugs enter only through counts and classes (@tbl-drugs). A drug is *active* when its status is not 'No'. The drug classes (biguanide, sulfonylurea, thiazolidinedione, meglitinide, alpha-glucosidase inhibitor) come from general pharmacological knowledge. A combination tablet counts in both of its classes. `n_drug_classes` counts the active classes. Insulin is a class of its own. `regimen_complexity` adds 1 when a dose was changed.
+
+```{python}
+#| label: tbl-drugs
+#| tbl-cap: "The 23 drug columns: share of encounters in which the drug is active, representation and drug class."
+CLS = {"biguanide": "biguanide", "sulfonylurea": "sulfonylurea", "tzd": "thiazolidinedione", "meglitinide": "meglitinide", "agi": "alpha-glucosidase inhibitor"}
+rows = []
+for d in cohort[MED_COLS].ne("No").mean().sort_values(ascending=False).index:
+    classes = [CLS[k] for k, v in F.DRUG_CLASSES.items() if d in v] + (["insulin"] if d == "insulin" else [])
+    rep_ = f"four-level status (`med_{d}`)" if d in own else ("constant, unused" if d in const else "counts and classes only")
+    rows.append((f"`{d}`", ("<0.01%" if (cohort[d] != "No").mean() * 100 < 0.005 else f"{(cohort[d] != 'No').mean() * 100:.2f}%"), rep_, ", ".join(classes) or "–"))
+md_table(pd.DataFrame(rows, columns=["Drug", "Active", "Representation", "Class"]), widths=[3.3, 1.2, 4.3, 3.6], align=["l", "r", "l", "l"])
+```
+
+## Utilisation risk level and composite score
+
+`util_risk_level` combines the three prior-visit counts with fixed rules. It is 0 when there was no prior visit. It is 1 for any visit. It is 2 for one inpatient stay or more, or for two emergency visits or more. It is 3 for three inpatient stays or more, or for an inpatient stay and an emergency visit together. `patient_complexity_score` is the unweighted integer sum of `comorbidity_count` (0 to 7), `complexity_score` (0 to 5), `n_drug_classes` and `util_risk_level` (0 to 3). In the cohort, it is from `{python} int(X["patient_complexity_score"].min())` to `{python} int(X["patient_complexity_score"].max())`. I fitted no weights. The visit bands are usual counts. But the EDA showed outcome rates for similar bands. `util_risk_level` is therefore not fully independent of the outcome information that the EDA used. This is a limitation (@sec-limitations).
+
+# Design checks {#sec-checks}
+
+I compared the alternatives for seven design decisions. I used grouped cross-validation on the training folds (@tbl-design). The table shows the results for logistic regression. The document recomputes them. The notebooks repeat each comparison with LightGBM. For each alternative, the table shows the paired difference in ROC-AUC from the first variant of its group. The last column shows the number of folds in which the alternative is better. The standard deviation between folds (`{python} K["sd_lo"]` to `{python} K["sd_hi"]` for the feature sets in @fig-ladder) is larger than most differences. The "folds better" column is therefore the more reliable guide.
+
+```{python}
+#| label: tbl-design
+#| tbl-cap: "Design checks with logistic regression, grouped five-fold cross-validation on the training split. Difference: change in ROC-AUC relative to the first variant of the group."
+if not DESIGN:
+    display(Markdown("*The design checks were skipped (draft mode).*"))
+else:
+    rows = []
+    for decision, res in DESIGN:
+        for i, r in enumerate(res):
+            rows.append((f"**{decision}**" if i == 0 else "", r["variant"], f"{r['auc']:.4f} ± {r['sd']:.4f}",
+                         "reference" if i == 0 else sign(r["delta"]), "–" if i == 0 else f"{r['better']} of {r['n']}"))
+    md_table(pd.DataFrame(rows, columns=["Decision", "Variant", "ROC-AUC (mean ± sd)", "Difference", "Folds better"]),
+             widths=[3.3, 4.5, 2.4, 1.5, 1.4], align=["l", "l", "r", "r", "r"])
+```
+
+* **`None` in the laboratory columns.** When 'test not done' is treated as a missing number and imputed, the ROC-AUC decreases. The category 'Not measured' is better by `{python} dget(D_NONE, "Category 'Not measured' (adopted)")` in `{python} dget(D_NONE, "Category 'Not measured' (adopted)", "better")` of `{python} dget(D_NONE, "Category 'Not measured' (adopted)", "n")` folds. The decision to order a test is clinical behaviour. It is not missing information.
+* **Prior-visit counts.** Capped raw counts and their logarithms give the same result (`{python} dget(D_COUNTS, "log(1 + count)")`). Band indicators alone are worse (`{python} dget(D_COUNTS, "Band indicators only")`, better in `{python} dget(D_COUNTS, "Band indicators only", "better")` of `{python} dget(D_COUNTS, "Band indicators only", "n")` folds). I therefore kept the raw counts.
+* **Age.** When age is the only input, one-hot bands are better than the ordered code by `{python} dget(D_AGE, "One-hot age bands")` in `{python} dget(D_AGE, "One-hot age bands", "better")` of `{python} dget(D_AGE, "One-hot age bands", "n")` folds. The relation between age and readmission is not a straight line. In the final set, age enters through `age_ord` only. Trees can follow a curved relation. A logistic regression cannot.
+* **Diagnoses.** All representations of the diagnoses add little to the control features. The families give at least the same result as the raw 3-digit codes (`{python} dget(D_DX, "Controls plus families")` compared with `{python} dget(D_DX, "Controls plus raw 3-digit codes")`). The families and the comorbidity indicators together give `{python} dget(D_DX, "Controls plus families and comorbidity indicators")`.
+* **Medication.** The controls already contain `num_medications` and `change_bin`. The eight individual drug statuses add `{python} dget(D_MED, "Controls plus the 8 drug statuses")` to the controls. The derived block adds `{python} dget(D_MED, "Controls plus the derived medication block")`.
+* **Interactions and composites.** All twelve together change the ROC-AUC of logistic regression by `{python} dget(D_INT, "C plus all 12 (set D)")`. The ten products and flags change it by `{python} dget(D_INT, "C plus the 10 products and flags")`. The two composites change it by `{python} dget(D_INT, "C plus the 2 composites")`. @fig-interactions shows the single features.
+* **Tested alternatives added back to the selected set.** Two alternatives looked better alone. They are not part of set E: one-hot age bands (the registry has no such feature) and the product of age and prior inpatient stays (removed in step 66). When the age bands are added to set E, they change the ROC-AUC by `{python} dget(D_ADD, "E plus one-hot age bands")` (better in `{python} dget(D_ADD, "E plus one-hot age bands", "better")` of `{python} dget(D_ADD, "E plus one-hot age bands", "n")` folds), the product by `{python} dget(D_ADD, "E plus the age-by-inpatient product")` (`{python} dget(D_ADD, "E plus the age-by-inpatient product", "better")` of `{python} dget(D_ADD, "E plus the age-by-inpatient product", "n")`) and both together by `{python} dget(D_ADD, "E plus both")` (`{python} dget(D_ADD, "E plus both", "better")` of `{python} dget(D_ADD, "E plus both", "n")`). These changes are ten times smaller than the standard deviation between folds. Set E does not contain the two alternatives, and this causes no measurable loss of accuracy.
+
+# Feature selection and validation {#sec-selection}
+
+The aim of the selection is a final set that has no leakage and no redundant copies. Each feature in the set must carry information. All rules use the training split only. Two models are the measuring instruments (@tbl-models).
+
+## Selection rules
+
+@tbl-rules lists the four rules in the order in which I applied them. It also lists the features that each rule removed. When the document is rendered, it replays the rules of steps 64 to 66 on the training data. It compares the result with the selection in `data/processed/feature_sets.json`. It reads the mutual information of step 67 from the table that notebook `fe_08` saved.
+
+```{python}
+#| label: tbl-rules
+#| tbl-cap: "Selection rules, applied in this order to the training split, and the features each removed."
+names = lambda step: ", ".join(f"`{f}`" for f in dropped if dropped[f] == step) or "none"
+md_table(pd.DataFrame([
+    ("64", "Leakage screen: when the univariate AUC of a feature is more than 0.70, the feature is investigated. It is removed if the leakage is confirmed.", N_STEP[64],
+     f"none. The largest AUC is {auc.max():.3f} (`{auc.idxmax()}`)"),
+    ("65", "Almost constant: 99.5% or more of the training rows have one value.", N_STEP[65], names(65)),
+    ("66", "Redundancy: complete-linkage clustering of the Spearman correlations. Each pair in a cluster has |ρ| ≥ 0.90. From each cluster, the feature with the highest univariate AUC is kept. Flags that copy the 'Missing' level of a categorical feature are also removed.",
+     N_STEP[66], f"{N66_CORR} features in {n_clusters} clusters and {N66_DUP} flags that are copies (Appendix A)"),
+    ("67", "Relevance: the mutual information with the outcome is 1.5 times its noise floor or less. The noise floor is the same quantity with a permuted outcome (mean of five permutations).",
+     N_STEP[67], names(67)),
+], columns=["Step", "Rule", "Removed", "Features"]), widths=[0.8, 7, 1.2, 5], align=["r", "l", "r", "l"])
+```
+
+```{python}
+#| label: fig-funnel
+#| fig-cap: "From the features built to the selected set E: features that each rule removed. The leakage screen (step 64) removed no feature."
+#| fig-alt: "Bar chart. The first bar shows all features built. Three red bars show the numbers removed as almost constant, redundant and at the noise level. The last bar shows the selected set."
+n0 = len(X.columns)
+fig, ax = plt.subplots(figsize=(6.5, 2.9))
+ax.bar(0, n0, color=BLUE)
+ax.text(0, n0 + 2, str(n0), ha="center", fontsize=9)
+cum = n0
+for i, step in enumerate((65, 66, 67), 1):
+    ax.bar(i, -N_STEP[step], bottom=cum, color=RED)
+    ax.text(i, cum + 2, f"−{N_STEP[step]}", ha="center", fontsize=9)
+    cum -= N_STEP[step]
+ax.bar(4, len(E), color=TEAL)
+ax.text(4, len(E) + 2, str(len(E)), ha="center", fontsize=9)
+ax.set_xticks(range(5))
+ax.set_xticklabels(["Features built", "Near-constant\n(step 65)", "Redundant\n(step 66)", "Noise level\n(step 67)", "Selected\n(set E)"])
+ax.set_ylabel("number of features")
+ax.set_ylim(0, n0 * 1.12)
+ax.grid(axis="x", visible=False)
+show()
+```
+
+## Leakage screen
+
+I scored each feature alone. For a numeric feature, the score is the AUC of the feature for the 30-day outcome. For a categorical feature, it is the AUC of the training readmission rate of its level (an upper limit that is too high). @fig-leakage shows the 15 highest values. No value is near the threshold of 0.70 that starts an investigation. In the EDA, features from the other encounters of a patient were much higher than this level. The strongest features are the utilisation scores and the counts of prior inpatient visits.
+
+```{python}
+#| label: fig-leakage
+#| fig-cap: "Univariate AUC of the 15 strongest features on the training split (0.5 = no information). Dashed line: threshold of 0.70. Above this value, leakage is investigated."
+#| fig-alt: "Horizontal bars that start at 0.5. The highest bar, util_risk_level, reaches about 0.61. All bars end far to the left of the dashed line at 0.70."
+top = auc.sort_values().tail(15)
+fig, ax = plt.subplots(figsize=(6.5, 3.8))
+ax.barh(top.index, top.values - 0.5, left=0.5, color=BLUE)
+ax.axvline(0.70, color=RED, ls="--", lw=1.2)
+ax.text(0.703, 0.3, "investigation\nthreshold", color=RED, fontsize=8, va="bottom")
+for row, a in enumerate(top.values):
+    ax.text(a + 0.003, row, f"{a:.3f}", va="center", fontsize=8)
+ax.set_xlim(0.5, 0.78)
+ax.set_xlabel("AUC of the single feature")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+## Relevance
+
+For the features that remain after step 66, I compared the mutual information with the outcome and the noise floor of a permuted outcome. @fig-relevance shows the 20 most informative features. The best feature explains only `{python} f"{rel['info_pct'].iloc[0]:.1f}"`% of the uncertainty of the outcome (`{python} rel.index[0]`). `{python} rel.index[1]` and `{python} rel.index[2]` follow. `{python} K["n67"]` features cannot be distinguished from noise, and I removed them.
+
+```{python}
+#| label: fig-relevance
+#| fig-cap: "Share of the uncertainty of the outcome that each feature explains (mutual information, training split; 20 highest of the features that remain after step 66). Red marks: noise floor from a permuted outcome."
+#| fig-alt: "Horizontal bars. util_risk_level explains the most, about 2.6 percent. number_inpatient follows with about 2.4 percent. All 20 bars are clearly to the right of their red noise-floor marks."
+t = rel.head(20).iloc[::-1]
+fig, ax = plt.subplots(figsize=(6.5, 5))
+ax.barh(t.index, t["info_pct"], color=[GREY if v else BLUE for v in t["at_noise_level"]])
+ax.scatter(t["noise_floor_pct"], np.arange(len(t)), marker="|", s=170, color=RED, zorder=3, label="noise floor (permuted outcome)")
+for row, v in enumerate(t["info_pct"]):
+    ax.text(v + 0.02, row, f"{v:.2f}%", va="center", fontsize=8)
+ax.set_xlabel("% of the uncertainty of the outcome that is explained")
+ax.legend(frameon=False, loc="lower right")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+## Do the engineered features improve the models?
+
+The most important comparison is the *feature-set ladder* (@tbl-ladder). Set A has all original predictors with minimal cleaning and no engineering. Set B adds the cleaning and grouping that this report describes. Set C adds the engineered features of the utilisation, complexity, diagnosis and medication blocks. Set D adds the interactions. Set E is the selection of `{python} K["n_E"]` features. I evaluated all sets with the same five patient-grouped folds.
+
+```{python}
+#| label: tbl-ladder
+#| tbl-cap: "The feature-set ladder: number of input features and of model columns, and cross-validated performance (mean ± standard deviation over the five folds; lift in the top decile)."
+SETS = {"A raw baseline": (train.X_base, F.BASELINE_KINDS), "B cleaned": (Xt, F.feature_kinds(F.feature_set("B_cleaned"))),
+        "C engineered": (Xt, F.feature_kinds(F.feature_set("C_engineered"))), "D + interactions": (Xt, F.feature_kinds(F.feature_set("D_interactions"))),
+        "E selected": (Xt, {c: kinds[c] for c in E})}
+n_in = {k: len(kd) for k, (_, kd) in SETS.items()}
+n_out = {k: len(F.make_preprocessor(kd, scale=True).fit(fr[list(kd)]).get_feature_names_out()) for k, (fr, kd) in SETS.items()}
+oc = pd.read_csv(ROOT / "reports" / "tables" / "fe04_output_columns.csv", index_col=0)
+assert [n_out[k] for k in ("A raw baseline", "B cleaned", "C engineered", "D + interactions")] == list(oc["output_columns"]), "model columns differ from the saved table"
+rows = []
+for m, label in (("logreg", "Logistic regression"), ("lgbm", "LightGBM")):
+    for k in SETS:
+        r = LA.loc[(m, k)]
+        rows.append((label if k.startswith("A") else "", k, n_in[k], n_out[k], f"{r['roc_auc']:.4f} ± {r['roc_sd']:.4f}", f"{r['pr_auc']:.4f} ± {r['pr_sd']:.4f}", f"{r['lift_top10']:.2f}"))
+md_table(pd.DataFrame(rows, columns=["Model", "Feature set", "Inputs", "Columns", "ROC-AUC", "PR-AUC", "Lift"]),
+         widths=[2.4, 2.6, 1, 1.1, 2.4, 2.4, 1], align=["l", "l", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-ladder
+#| fig-cap: "ROC-AUC and PR-AUC of the five feature sets (mean over five folds, whiskers ± one standard deviation). The dashed line in the right panel is the PR-AUC of a classifier with no skill. It is equal to the positive rate."
+#| fig-alt: "Two panels with five points for each model. For logistic regression and for LightGBM, the differences between the five feature sets are small when compared with the whiskers. LightGBM is a little higher in all cases."
+names_ = list(SETS)
+fig, axes = plt.subplots(1, 2, figsize=(8.5, 3.2))
+for ax, metric, sdc, title in [(axes[0], "roc_auc", "roc_sd", "ROC-AUC"), (axes[1], "pr_auc", "pr_sd", "PR-AUC")]:
+    for off, (m, col, lab) in zip((-0.09, 0.09), [("logreg", BLUE, "Logistic regression"), ("lgbm", ORANGE, "LightGBM")]):
+        v = LA.loc[m].loc[names_]
+        ax.errorbar(np.arange(5) + off, v[metric], yerr=v[sdc], fmt="o", color=col, capsize=3, label=lab)
+    ax.set_xticks(range(5))
+    ax.set_xticklabels([n.replace(" ", "\n", 1) for n in names_], fontsize=8)
+    ax.set_title(title)
+    ax.grid(axis="x", visible=False)
+noskill = axes[1].axhline(PART["train"]["rate"] / 100, color=RED, ls="--", lw=1)
+axes[1].set_ylim(0.09, 0.26)
+handles, labels_ = axes[0].get_legend_handles_labels()
+axes[1].legend(handles + [noskill], labels_ + ["no skill (positive rate)"], frameon=False, loc="center", bbox_to_anchor=(0.5, 0.43))
+plt.tight_layout()
+show()
+```
+
+```{python}
+#| label: ladder-text
+#| code-summary: "Differences between the sets, compared with the fold-to-fold noise"
+dAE = {m: LA.loc[(m, "E selected"), "roc_auc"] - LA.loc[(m, "A raw baseline"), "roc_auc"] for m in ("logreg", "lgbm")}
+dDE = {m: LA.loc[(m, "E selected"), "roc_auc"] - LA.loc[(m, "D + interactions"), "roc_auc"] for m in ("logreg", "lgbm")}
+dPR = {m: LA.loc[(m, "E selected"), "pr_auc"] - LA.loc[(m, "A raw baseline"), "pr_auc"] for m in ("logreg", "lgbm")}
+assert max(abs(v) for v in dAE.values()) < sd_lo, "the claim 'no measurable gain' no longer holds"
+K.update({"dDE_lr": sign(dDE["logreg"]), "dDE_gb": sign(dDE["lgbm"]), "dPR_lr": sign(dPR["logreg"]), "dPR_gb": sign(dPR["lgbm"]),
+          "n_in_A": str(n_in["A raw baseline"]), "n_top5": str(int((perm["times_in_top_k"] == 5).sum())),
+          "perm_ratio": f"{perm['mean_drop'].iloc[0] / perm['mean_drop'].iloc[1]:.1f}"})
+assert {perm.index[0], perm.index[1]} == {"discharge_grp", "number_inpatient"}      # the text below names these two features
+```
+
+The engineered set does not make the models more accurate by a measurable amount. Set E changes the ROC-AUC by `{python} K["d_lr"]` for logistic regression and by `{python} K["d_gb"]` for LightGBM, compared with the raw baseline. It changes the PR-AUC by `{python} K["dPR_lr"]` and `{python} K["dPR_gb"]`. Each of these differences is smaller than the standard deviation between folds (`{python} K["sd_lo"]` to `{python} K["sd_hi"]`). When set D is reduced to set E, the ROC-AUC changes by `{python} K["dDE_lr"]` and `{python} K["dDE_gb"]`. The number of input features decreases from `{python} K["n_D"]` to `{python} K["n_E"]`. The raw columns already contain the signal, which is small. The engineering gives a smaller set that is documented and checked for leakage. It has `{python} K["n_cols_E"]` model columns instead of `{python} K["n_cols_A"]` for the `{python} K["n_in_A"]` raw inputs.
+
+## Interactions and composites
+
+@fig-interactions shows the gain in ROC-AUC of a logistic regression for each of the twelve interaction and composite features. The gain is for the case when that single feature is added to set C (paired by fold). A bar is blue when the feature is better in four or five folds.
+
+```{python}
+#| label: fig-interactions
+#| fig-cap: "Gain in ROC-AUC of logistic regression when one interaction feature or composite feature is added to the engineered set C (mean ± standard deviation over five folds; blue: better in four or five folds)."
+#| fig-alt: "Horizontal bars of gains between about minus 0.0002 and plus 0.0009. Four features are blue. They include the two age by inpatient products and the non-home by inpatient flag. All gains are much smaller than 0.01."
+g = gain.sort_values("d_roc_auc")
+fig, ax = plt.subplots(figsize=(6.5, 3.6))
+ax.barh(g.index, g["d_roc_auc"], xerr=g["sd"], color=[BLUE if (d > 0 and f >= 4) else GREY for d, f in zip(g["d_roc_auc"], g["folds_better"])], capsize=2.5)
+ax.axvline(0, color="#333", lw=1)
+ax.set_xticks(np.arange(-0.0005, 0.0016, 0.0005))
+ax.set_xticklabels([f"{v:.4f}".replace("-", "−") for v in np.arange(-0.0005, 0.0016, 0.0005)])
+ax.set_xlabel("gain in ROC-AUC")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+```{python}
+#| label: interaction-text
+#| code-summary: "Which single features help, and what happened to them in the selection"
+helpful = g[(g["d_roc_auc"] > 0) & (g["folds_better"] >= 4)].sort_values("d_roc_auc", ascending=False)
+fate = {f: ("kept" if f in E else f"removed in step {dropped[f]}") for f in helpful.index}
+age_removed = [f for f in helpful.index if f.startswith("ix_age") and f not in E]
+K.update({"n_helpful": str(len(helpful)), "max_gain": f"{g['d_roc_auc'].max():.4f}",
+          "helpful": ", ".join(f"{f} ({fate[f]})" for f in helpful.index)})
+```
+
+The largest single gain is `{python} K["max_gain"]`. This is again below the noise between folds. `{python} K["n_helpful"]` of the twelve features have a consistent gain (better in four or five folds): `{python} K["helpful"]`. The two products of age and prior inpatient stays have the largest gains. Step 66 removed them as copies of `number_inpatient` (|ρ| ≥ 0.90). The redundancy rule keeps the member of a cluster with the best univariate AUC. It does not consider the gain of an interaction. When the product is added back to set E, the ROC-AUC of logistic regression changes by only `{python} dget(D_ADD, "E plus the age-by-inpatient product")` (@tbl-design). Its removal therefore causes no measurable loss of accuracy. Tree-based models can represent the interaction themselves.
+
+## Which features do the models rely on?
+
+Permutation importance shows how much the validation ROC-AUC of the fitted LightGBM model decreases when one feature is shuffled. The model then cannot use the feature (@fig-importance). `{python} K["top_perm"]` is the most important feature. The drop is `{python} K["perm_drop1"]`. This is `{python} K["perm_ratio"]` times the drop of the next feature, `{python} K["top_perm2"]` (`{python} K["perm_drop2"]`). `{python} K["top_perm3"]` follows. The EDA also found that the discharge destination and the number of prior inpatient visits are the two most informative variables. `{python} K["n_top5"]` of the 80 features are among the 15 most important features in all five folds. The order of the many weak features changes between folds, because their importances are almost zero.
+
+```{python}
+#| label: fig-importance
+#| fig-cap: "Permutation importance of the 15 most important features of set E: decrease in validation ROC-AUC when the feature is shuffled (LightGBM; mean ± standard deviation over five folds)."
+#| fig-alt: "Horizontal bars. discharge_grp has the largest bar by far. number_inpatient and util_risk_level follow. The other twelve features have much smaller bars."
+t = perm.head(15).iloc[::-1]
+fig, ax = plt.subplots(figsize=(6.5, 4))
+ax.barh(t.index, t["mean_drop"], xerr=t["sd_drop"], color=BLUE, capsize=2.5)
+ax.set_xlabel("decrease in ROC-AUC when the feature is shuffled")
+ax.grid(axis="y", visible=False)
+show()
+```
+
+## How many features are needed?
+
+To prevent selection bias, I learned the ranking of the features inside each fold (LightGBM gain on the training part of the fold). Then I scored the top *k* features on the validation part (@tbl-topk).
+
+```{python}
+#| label: tbl-topk
+#| tbl-cap: "Cross-validated performance of LightGBM with the k highest-ranked features of set E. The ranking is learned inside each fold."
+full = topk.loc[topk["k"] == len(E), "roc_auc"].iloc[0]
+enough = int(topk.loc[topk["roc_auc"] >= full - 0.002, "k"].min())
+md_table(pd.DataFrame({"Features (k)": [f"{int(k)}" if k != len(E) else f"{int(k)} (all)" for k in topk["k"]],
+                       "ROC-AUC": [f"{a:.4f} ± {s:.4f}" for a, s in zip(topk["roc_auc"], topk["roc_sd"])],
+                       "PR-AUC": [f"{a:.4f} ± {s:.4f}" for a, s in zip(topk["pr_auc"], topk["pr_sd"])]}), widths=[2, 3, 3], align=["r", "r", "r"])
+K.update({"enough": str(enough), "enough_auc": f"{topk.loc[topk['k'] == enough, 'roc_auc'].iloc[0]:.4f}", "full_auc": f"{full:.4f}",
+          "top5_auc": f"{topk.loc[topk['k'] == 5, 'roc_auc'].iloc[0]:.4f}"})
+```
+
+The top `{python} K["enough"]` features give a ROC-AUC of `{python} K["enough_auc"]`. All `{python} K["n_E"]` features give `{python} K["full_auc"]`. The top five features give `{python} K["top5_auc"]`. The signal is in a few features. The other features add little. In a regularised model, they also cost little.
+
+## Performance by subgroup
+
+I scored the out-of-fold predictions of the LightGBM model on set E for each age band, gender and race. A model that has not seen the patient predicts each patient. The 95% intervals come from a bootstrap over patients. Groups with fewer than 300 encounters or fewer than 20 positives are not evaluated.
+
+```{python}
+#| label: fig-subgroups
+#| fig-cap: "ROC-AUC of the out-of-fold LightGBM predictions by subgroup (95% bootstrap interval over patients). Dashed line: mean ROC-AUC of the five validation folds."
+#| fig-alt: "Dot plot with intervals for four age bands, two genders and six race groups. The youngest age band is highest and the oldest is lowest. The two genders are almost identical. The small race groups have wide intervals."
+s_ = sub.copy()
+s_["order"] = s_["variable"].map({"age band": 0, "gender": 1, "race": 2})
+s_ = s_.sort_values(["order", "roc_auc"], ascending=[True, False]).iloc[::-1]
+fig, ax = plt.subplots(figsize=(6.5, 4.2))
+yy = np.arange(len(s_))
+ax.errorbar(s_["roc_auc"], yy, xerr=[s_["roc_auc"] - s_["auc_lo"], s_["auc_hi"] - s_["roc_auc"]], fmt="o", color=BLUE, ecolor="#333", capsize=3)
+ax.axvline(LA.loc[("lgbm", "E selected"), "roc_auc"], color=RED, ls="--", lw=1.2)
+ax.set_yticks(yy)
+pretty = {"AfricanAmerican": "African American", "Missing": "not recorded", "Other": "other"}
+ax.set_yticklabels([f"{v}: {pretty.get(g_, g_)}  (n = {n:,})" for g_, v, n in zip(s_["group"], s_["variable"], s_["n"])])
+ax.set_xlabel("out-of-fold ROC-AUC")
+ax.grid(axis="y", visible=False)
+show()
+span = sub.groupby("variable")["roc_auc"].agg(["min", "max"])
+K.update({"age_lo": f"{span.loc['age band', 'min']:.3f}", "age_hi": f"{span.loc['age band', 'max']:.3f}",
+          "gen_lo": f"{span.loc['gender', 'min']:.3f}", "gen_hi": f"{span.loc['gender', 'max']:.3f}",
+          "race_lo": f"{span.loc['race', 'min']:.3f}", "race_hi": f"{span.loc['race', 'max']:.3f}"})
+```
+
+The ROC-AUC is very different for each age band. It is `{python} K["age_lo"]` in the oldest group and `{python} K["age_hi"]` in the youngest group. The model ranks younger patients much better. This agrees with the EDA, which found a larger effect of prior inpatient stays in young patients. The two genders are almost identical (`{python} K["gen_lo"]` and `{python} K["gen_hi"]`). The race groups are from `{python} K["race_lo"]` to `{python} K["race_hi"]`. But the intervals of the small groups are wide and overlap with the other groups. I cannot make a statement of parity or disparity for them. The gap between age bands is a property of the problem. It is not necessarily a property of the features. I will report it with the final model.
+
+## Sensitivity to repeated encounters
+
+I kept all encounters of a patient, but they are not independent. As a check, I repeated the comparison of sets A, C and E on the first encounter of each patient only (@tbl-sensitivity). The data have no dates. `encounter_id` therefore gives the approximate order of the encounters.
+
+```{python}
+#| label: tbl-sensitivity
+#| tbl-cap: "ROC-AUC and PR-AUC on all encounters and on the first encounter of each patient only (training split, five folds)."
+piv = sens.pivot_table(index=["model", "set"], columns="cohort", values=["roc_auc", "pr_auc"], sort=False)
+pos_ = sens.groupby("cohort")["positive_rate_pct"].first()
+rows = []
+for (m, k), r in piv.iterrows():
+    rows.append(("Logistic regression" if m == "logreg" else "LightGBM", k, f"{r[('roc_auc', 'all encounters')]:.4f}", f"{r[('roc_auc', 'first encounters only')]:.4f}",
+                 f"{r[('pr_auc', 'all encounters')]:.4f}", f"{r[('pr_auc', 'first encounters only')]:.4f}"))
+md_table(pd.DataFrame(rows, columns=["Model", "Feature set", "ROC-AUC, all", "ROC-AUC, first", "PR-AUC, all", "PR-AUC, first"]),
+         widths=[2.6, 2.6, 1.8, 1.8, 1.8, 1.8], align=["l", "l", "r", "r", "r", "r"])
+d1 = {m: piv.loc[(m, "E selected"), ("roc_auc", "first encounters only")] - piv.loc[(m, "A raw baseline"), ("roc_auc", "first encounters only")] for m in ("logreg", "lgbm")}
+K.update({"s_pos_first": f"{pos_['first encounters only']:.1f}", "s_pos_all": f"{pos_['all encounters']:.1f}", "s_d_lr": sign(d1["logreg"]), "s_d_gb": sign(d1["lgbm"]),
+          "s_auc_lo": f"{piv[('roc_auc', 'first encounters only')].min():.2f}", "s_auc_hi": f"{piv[('roc_auc', 'first encounters only')].max():.2f}"})
+```
+
+For first encounters, the positive rate is `{python} K["s_pos_first"]`% and not `{python} K["s_pos_all"]`%. The ROC-AUC is lower (`{python} K["s_auc_lo"]` to `{python} K["s_auc_hi"]`). But the conclusion is the same. The difference between set E and the raw baseline is `{python} K["s_d_lr"]` for logistic regression and `{python} K["s_d_gb"]` for LightGBM. This is again inside the noise. The finding that the engineered features give no measurable gain in accuracy does not depend on the repeated encounters.
+
+# Actions to do in the modelling stage {#sec-modelling}
+
+The feature-engineering stage leaves the actions below for the modelling stage. They come from the results above. They also come from the actions with the status "Open" or "Tested, not adopted" in @sec-trace.
+
+1. **I will choose the feature set for its purpose and not for its expected accuracy.** Sets A to E give similar results (@tbl-ladder). Set E is the documented, compact choice. Set A is the reference. I will compare each model with set A.
+2. **I will keep the age encoding, unless I interpret a linear model by age.** One-hot age bands improved logistic regression when age was the only input. When they are added to set E, they change the ROC-AUC by only `{python} dget(D_ADD, "E plus one-hot age bands")` (@tbl-design). Accuracy does not need them. I will add them only if I read the coefficients of a linear model by age band.
+3. **I will treat the age-by-inpatient product in the same way.** I removed it as a copy of `number_inpatient` (@sec-selection). When it is added back to set E, it changes the ROC-AUC by `{python} dget(D_ADD, "E plus the age-by-inpatient product")`. If the tuned final model is linear, I will check both alternatives again.
+4. **I will tune the models and the decision threshold on the validation folds.** The settings in @tbl-models are fixed measuring instruments. I will report recall and precision at the chosen threshold. I will also report the calibration of the predicted probabilities.
+5. **I will repeat the feature selection inside the folds, or I will report how optimistic it is.** Steps 64 to 67 used the whole training split.
+6. **I will evaluate once on the sealed test split.** I will open the split on purpose and evaluate the final model one time. I will report intervals from bootstrapping of patients. The test split has `{python} K["n_test"]` encounters of `{python} K["n_test_pat"]` patients.
+7. **I will report the performance for each age band, gender and race** with intervals. I will also report the calibration for each age band (@fig-subgroups).
+8. **I will keep the first-encounter analysis as a standing check.** I will repeat it each time the feature set or the cohort changes (@tbl-sensitivity).
+9. **I will consider a model for the time of admission.** The dictionary column `available_at` shows the `{python} K["n_adm"]` features that are available at that time.
+
+# Limitations and deviations {#sec-limitations}
+
+@tbl-limitations lists the limitations of this stage and the deviations from the plan of the EDA. It also shows how I handle each of them. @sec-trace describes the deviations from the single EDA actions.
+
+```{python}
+#| label: tbl-limitations
+#| tbl-cap: "Limitations of the feature-engineering stage and how they are handled."
+vis = cohort["patient_nbr"].map(cohort["patient_nbr"].value_counts())
+rep_pat = (cohort.groupby("patient_nbr").size() > 1).mean() * 100
+md_table(pd.DataFrame([
+    ("No accuracy gain", f"Set E is not measurably better than the raw columns (ROC-AUC {K['d_lr']} for logistic regression and {K['d_gb']} for LightGBM; standard deviation between folds {K['sd_lo']} to {K['sd_hi']}).",
+     "The feature set is chosen for interpretability, size and stability. The raw baseline is kept as the reference."),
+    ("Selection on the training split", "Steps 64 to 67 used the whole training split. Only the ranking for the analysis of the number of features is nested.",
+     "The cross-validated scores of set E are a little too high. The sealed test split gives the unbiased estimate."),
+    ("Cut-offs and bands", f"I computed the cut-offs for medications ({F.P75_MEDS}) and laboratory procedures ({F.P75_LABS}), the seven-day flag and the nine-diagnosis flag on the whole cohort. This includes encounters of the test split. `util_risk_level` repeats outcome patterns that the EDA showed.",
+     "No outcome information entered the cut-offs. The effect is therefore probably very small. The bands can be recomputed on the training split."),
+    ("Clinical groupings", "The ICD-9 ranges, the list of comorbidities and the drug classes come from general knowledge. A clinician did not review them.", "The groupings are approximate. No clinical conclusion is drawn from them."),
+    ("Prior-visit counts", "I assume that `number_outpatient`, `number_emergency` and `number_inpatient` describe the year before the current stay. The data do not let me verify this.",
+     "If the assumption is wrong, the strongest features can contain information from after the discharge."),
+    ("Order of encounters", "The data have no dates. I use the encounter with the lowest `encounter_id` as the first encounter of a patient.", "This is an assumption of the sensitivity analysis. It is stated with the result."),
+    ("Repeated patients", f"{rep_pat:.0f}% of the patients appear more than once and contribute {(vis > 1).mean() * 100:.0f}% of the encounters.", "All encounters are kept. Splits and folds are by patient. The first-encounter analysis is the check."),
+    ("Weak signal", f"The best single feature reaches an AUC of {K['max_auc']}; the fitted models reach a ROC-AUC of {K['ladder_lr_E']} to {K['ladder_gb_E']}.",
+     f"PR-AUC and lift against the positive rate of {K['rate']}% are reported. Accuracy is not reported."),
+    ("Fixed model settings", "I did not tune logistic regression and LightGBM. They are measuring instruments for the comparison of feature sets.", "The absolute scores are not final. I will tune the models in the modelling stage."),
+    ("Small subgroups", "Hispanic, Asian and 'other' patients and the youngest age band are small groups with wide intervals.", "Subgroup results are reported with intervals. No claim of parity is made."),
+    ("Results read from artefacts", "The LightGBM comparisons, permutation importance, bootstrap intervals and mutual information come from the notebooks. The document does not recompute them when it is rendered.",
+     "`python run_fe.py` makes them again. Consistency checks run when the document is rendered."),
+    ("Label noise and validity", "A readmission to a hospital outside the database is not visible. The data are from 1999–2008 and use ICD-9 coding.", "This caveat is stated. The results describe these historical data only."),
+], columns=["Area", "Observation", "Consequence or handling"]), widths=[2.2, 6.5, 4.4])
+```
+
+# Reproducibility {#sec-reproducibility}
+
+The document computes @tbl-env when it is rendered. The SHA-256 fingerprints identify the data files, the saved split and the saved feature table that were used.
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the data and of the saved artefacts that this render used."
+pkgs = ["numpy", "pandas", "scipy", "scikit-learn", "lightgbm", "matplotlib", "seaborn"]
+files = [ROOT / "Data_raw" / "diabetic_data.csv", ROOT / "Data_raw" / "IDS_mapping.csv", PROC / "splits.csv", PROC / "features_engineered.csv.gz",
+         PROC / "feature_sets.json", PROC / "feature_dictionary.csv"]
+md_table(pd.DataFrame({
+    "Component": ["python"] + pkgs + [f.name for f in files],
+    "Version / SHA-256": [f"{sys.version.split()[0]} ({platform.system()})"] + [md.version(p) for p in pkgs]
+                         + [hashlib.sha256(f.read_bytes()).hexdigest()[:20] + "…" for f in files]}), widths=[4, 6])
+```
+
+All random operations use fixed seeds. The seeds are 42 and 43 for the assignment of patients to splits and folds, 42 for the models, 0 to 4 for the permutations of the noise floor in step 67, and 42 for the permutation importance and the patient bootstrap. `requirements.lock.txt` gives the exact package versions. The eight notebooks in `notebooks/02_fe/` make the result tables. This command runs them in order:
+
+```powershell
+python run_fe.py                       # about 45-60 minutes; writes data/processed/ and reports/tables/fe*
+python render_report.py 02_fe_report      # renders reports/02_fe_report.qmd -> reports/02_fe_report.html
+```
+
+The notebooks contain the complete analysis with more figures and tables. This report is the short version.
+
+# Appendix A: Feature catalogue {#sec-catalogue .unnumbered}
+
+@tbl-cat-base to @tbl-cat-interaction define all `{python} K["n_feat"]` features. *Status* is 'Kept' for the `{python} K["n_E"]` features of set E. For the other features, it shows the step at which the feature was removed and the reason. `data/processed/feature_dictionary.csv` stores the reason for each feature and its importance. The source columns are the columns in the registry. For the four logarithms (`log_number_inpatient`, `log_number_emergency`, `log_number_outpatient`, `log_prior_visits_total`), the registry lists all three visit counts. But each logarithm uses only the variable that its definition names.
+
+```{python}
+#| label: catalogue-helpers
+#| code-summary: "Helpers for the catalogue tables"
+def src_text(s):
+    cols = s.split(", ")
+    if set(cols) == set(MED_COLS):
+        return "all 23 drug columns"
+    if set(cols) == set(DIAG_COLS):
+        return "`diag_1`, `diag_2`, `diag_3`"
+    if len(cols) > 4:
+        return ", ".join(f"`{c}`" for c in cols[:3]) + f", … ({len(cols)} columns)"
+    return ", ".join(f"`{c}`" for c in cols)
+
+
+def reason_text(r):
+    r = re.sub(r"near-constant: ([\d.]+)% of rows share one value", r"almost constant (\1% of the training rows have one value)", r)
+    r = re.sub(r"redundant with (`[^`]+`) \(\|Spearman\| >= 0.90 within the group\)", r"redundant with \1 (|ρ| ≥ 0.90)", r)
+    r = re.sub(r"information ([\d.]+)% is at its noise floor \(([\d.]+)%\)", r"information at the noise level (\1%, noise floor \2%)", r)
+    assert "Spearman" not in r and "within the group" not in r and "is at its" not in r, r
+    return r[0].upper() + r[1:]
+
+
+def catalogue(block, expected):
+    d = reg[reg["block"] == block]
+    assert len(d) == expected, (block, len(d))
+    status = [("Kept" if f in E else f"Removed, step {dropped[f]}: {reason_text(drop_reason[f])}") for f in d["feature"]]
+    out = pd.DataFrame({"Feature": [f"`{f}`" for f in d["feature"]], "Kind": d["kind"].to_numpy(), "Definition": d["definition"].to_numpy(),
+                        "Source columns": [src_text(s) for s in d["source_columns"]], "Status": status})
+    check_names(out[["Feature", "Source columns"]])
+    md_table(out, widths=[2.7, 1.2, 4.6, 2.6, 3.4])
+```
+
+## Base block {.unnumbered}
+
+```{python}
+#| label: tbl-cat-base
+#| tbl-cap: "Feature catalogue: base block (cleaned original variables)."
+catalogue("base", 44)
+```
+
+## Utilisation block {.unnumbered}
+
+```{python}
+#| label: tbl-cat-utilization
+#| tbl-cap: "Feature catalogue: utilisation block (prior-year visits)."
+catalogue("utilization", 11)
+```
+
+## Complexity block {.unnumbered}
+
+```{python}
+#| label: tbl-cat-complexity
+#| tbl-cap: "Feature catalogue: complexity block (intensity of the stay)."
+catalogue("complexity", 9)
+```
+
+## Diagnosis block {.unnumbered}
+
+```{python}
+#| label: tbl-cat-diagnosis
+#| tbl-cap: "Feature catalogue: diagnosis block (ICD-9 based features)."
+catalogue("diagnosis", 18)
+```
+
+## Medication block {.unnumbered}
+
+```{python}
+#| label: tbl-cat-medication
+#| tbl-cap: "Feature catalogue: medication block (diabetes treatment)."
+catalogue("medication", 19)
+```
+
+## Interaction block {.unnumbered}
+
+```{python}
+#| label: tbl-cat-interaction
+#| tbl-cap: "Feature catalogue: interaction block (products, flags and composites)."
+catalogue("interaction", 12)
+```
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

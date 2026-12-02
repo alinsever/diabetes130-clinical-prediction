@@ -1,0 +1,10 @@
+column,tests,significant,with_effect_0.10,strongest_against,strongest_effect,class
+weight,23,22,8,num_lab_procedures,0.3098696432621949,Not missing completely at random
+medical_specialty,22,18,4,admission_type_id,0.2755311305707774,Not missing completely at random
+payer_code,22,21,7,admission_type_id,0.30725116465855173,Not missing completely at random
+race,22,18,2,number_diagnoses,0.15393649763371298,Not missing completely at random
+diag_2,23,20,7,number_diagnoses,0.8601422633592217,Not missing completely at random
+diag_3,23,22,8,number_diagnoses,0.9554915897502869,Not missing completely at random
+admission_type_id,22,21,6,admission_source_id,0.6772550360905849,Not missing completely at random
+discharge_disposition_id,22,21,6,payer_code,0.24607500995148757,Not missing completely at random
+admission_source_id,22,19,6,admission_type_id,0.6681131809125072,Not missing completely at random

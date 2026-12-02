@@ -1,0 +1,9 @@
+column,missing,strategy,reason
+weight,96.9%,Drop the column,Too little information to impute honestly; optional flag `weight_recorded`.
+medical_specialty,49.1%,Explicit 'Missing' category (+ indicator),Missingness is informative and differs by group (Phase 7); do not impute a specialty.
+payer_code,39.6%,Explicit 'Missing' category (+ indicator),Same as above.
+race,2.2%,Category 'Unknown' (not imputed),Imputing race would be both inaccurate and ethically questionable.
+diag_1 / diag_2 / diag_3,0.02% / 0.35% / 1.40%,Group 'None / missing',A missing diag_2/3 mostly means 'no further diagnosis' (Phase 7).
+gender 'Unknown/Invalid',3 rows,Recode as 'Unknown' (or drop the rows),Negligible either way.
+admission_type / source / discharge 'unknown' codes,10.2% / 6.9% / 4.6%,Merge into one 'Unknown' level per column,Several codes mean the same thing.
+A1Cresult / max_glu_serum = 'None',83% / 95%,Keep as 'not tested' level,Not missing at random: the test was not ordered.

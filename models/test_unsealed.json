@@ -1,0 +1,9 @@
+{
+ "opened": "2026-11-23 13:29:11",
+ "lock_sha256": "07aa24bc2716c93f692003561560fbb399510a06eee5e42fd7d041ca197542cf",
+ "encounters": 19869,
+ "patients": 13999,
+ "positives": 2263,
+ "predictions": "data/processed/model_test_predictions.csv.gz",
+ "predictions_sha256": "a56fffc0eabfdc2feacbdb420bcdbfe200b3faddf4593a9d26acd5cec3f9d62b"
+}

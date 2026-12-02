@@ -1,0 +1,116 @@
+{
+ "candidate": "LightGBM, set A",
+ "class_weight": null,
+ "comparators": {
+  "dummy": "DummyClassifier(strategy='prior')",
+  "lgbm_A": {
+   "colsample_bytree": 0.7,
+   "min_child_samples": 5,
+   "n_estimators": 150,
+   "num_leaves": 127,
+   "reg_lambda": 1.0
+  },
+  "lgbm_E": {
+   "colsample_bytree": 1.0,
+   "min_child_samples": 20,
+   "n_estimators": 200,
+   "num_leaves": 31,
+   "reg_lambda": 0.0
+  },
+  "logreg_A": {
+   "C": 0.01
+  },
+  "logreg_E": {
+   "C": 0.01
+  },
+  "minimal": {
+   "C": 1.0,
+   "features": [
+    "number_inpatient",
+    "discharge_grp",
+    "age_ord"
+   ]
+  }
+ },
+ "cv_ap_extra_partitions": [
+  0.23056558702953517,
+  0.23041413177426556
+ ],
+ "cv_ap_mean": 0.23224675464142783,
+ "cv_ap_sd": 0.007861148113642039,
+ "family": "lightgbm",
+ "feature_set": "A",
+ "features": [
+  "time_in_hospital",
+  "num_lab_procedures",
+  "num_procedures",
+  "num_medications",
+  "number_outpatient",
+  "number_emergency",
+  "number_inpatient",
+  "number_diagnoses",
+  "race",
+  "gender",
+  "age",
+  "weight",
+  "payer_code",
+  "medical_specialty",
+  "max_glu_serum",
+  "A1Cresult",
+  "change",
+  "diabetesMed",
+  "metformin",
+  "repaglinide",
+  "nateglinide",
+  "chlorpropamide",
+  "glimepiride",
+  "acetohexamide",
+  "glipizide",
+  "glyburide",
+  "tolbutamide",
+  "pioglitazone",
+  "rosiglitazone",
+  "acarbose",
+  "miglitol",
+  "troglitazone",
+  "tolazamide",
+  "examide",
+  "citoglipton",
+  "insulin",
+  "glyburide-metformin",
+  "glipizide-metformin",
+  "glimepiride-pioglitazone",
+  "metformin-rosiglitazone",
+  "metformin-pioglitazone",
+  "admission_type_id",
+  "discharge_disposition_id",
+  "admission_source_id",
+  "diag_1",
+  "diag_2",
+  "diag_3"
+ ],
+ "params": {
+  "boosting_type": "gbdt",
+  "colsample_bytree": 0.7,
+  "deterministic": true,
+  "force_row_wise": true,
+  "importance_type": "split",
+  "learning_rate": 0.03,
+  "max_depth": -1,
+  "min_child_samples": 5,
+  "min_child_weight": 0.001,
+  "min_split_gain": 0.0,
+  "n_estimators": 150,
+  "n_jobs": 8,
+  "num_leaves": 127,
+  "random_state": 42,
+  "reg_alpha": 0.0,
+  "reg_lambda": 1.0,
+  "subsample": 0.8,
+  "subsample_for_bin": 200000,
+  "subsample_freq": 1,
+  "verbose": -1
+ },
+ "scale_inputs": false,
+ "selected_by": "rule of step 5b: conditions (a), (b) on the saved folds and (c) on the extra partitions; sequential challenge in the order of simplicity"
+}

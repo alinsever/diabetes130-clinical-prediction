@@ -1,0 +1,716 @@
+---
+title: "Setting Up the Modelling Experiment for 30-Day Readmission Prediction"
+subtitle: "Phase 9: data splits, preprocessing, feature sets, metrics and the rule that will select the final model"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: pedregosa2011
+    type: article-journal
+    author:
+      - {family: Pedregosa, given: Fabian}
+      - {family: Varoquaux, given: Gaël}
+      - {family: Gramfort, given: Alexandre}
+      - {family: Michel, given: Vincent}
+      - {family: Thirion, given: Bertrand}
+      - {family: Grisel, given: Olivier}
+      - {family: Blondel, given: Mathieu}
+      - {family: Prettenhofer, given: Peter}
+      - {family: Weiss, given: Ron}
+      - {family: Dubourg, given: Vincent}
+      - {family: Vanderplas, given: Jake}
+      - {family: Passos, given: Alexandre}
+      - {family: Cournapeau, given: David}
+      - {family: Brucher, given: Matthieu}
+      - {family: Perrot, given: Matthieu}
+      - {family: Duchesnay, given: Édouard}
+    issued: {year: 2011}
+    title: "Scikit-learn: machine learning in Python"
+    container-title: Journal of Machine Learning Research
+    volume: 12
+    page: 2825-2830
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+  - id: saito2015
+    type: article-journal
+    author:
+      - {family: Saito, given: Takaya}
+      - {family: Rehmsmeier, given: Marc}
+    issued: {year: 2015}
+    title: "The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets"
+    container-title: PLoS ONE
+    volume: 10
+    issue: 3
+    page: e0118432
+    DOI: 10.1371/journal.pone.0118432
+  - id: brier1950
+    type: article-journal
+    author:
+      - {family: Brier, given: Glenn W.}
+    issued: {year: 1950}
+    title: "Verification of forecasts expressed in terms of probability"
+    container-title: Monthly Weather Review
+    volume: 78
+    issue: 1
+    page: 1-3
+  - id: vancalster2019
+    type: article-journal
+    author:
+      - {family: Van Calster, given: Ben}
+      - {family: McLernon, given: David J.}
+      - {family: van Smeden, given: Maarten}
+      - {family: Wynants, given: Laure}
+      - {family: Steyerberg, given: Ewout W.}
+    issued: {year: 2019}
+    title: "Calibration: the Achilles heel of predictive analytics"
+    container-title: BMC Medicine
+    volume: 17
+    page: "230"
+    DOI: 10.1186/s12916-019-1466-7
+  - id: cawley2010
+    type: article-journal
+    author:
+      - {family: Cawley, given: Gavin C.}
+      - {family: Talbot, given: Nicola L. C.}
+    issued: {year: 2010}
+    title: "On over-fitting in model selection and subsequent selection bias in performance evaluation"
+    container-title: Journal of Machine Learning Research
+    volume: 11
+    page: 2079-2107
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project and load the shared code"
+import json
+import sys
+from pathlib import Path
+
+# Walk up from the current folder to the project root (the folder that contains src/features.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, colours, show
+import features as F               # cohort, feature sets, preprocessing, splits (src/features.py)
+import fe_eval                     # the two fixed instrument models of the feature-engineering stage
+import modeling as M               # cross-validation, metrics, selection rule, calibration (src/modeling.py)
+from report_helpers import env_table, md_table, num, pm, report_style, revision_table, sign, table
+
+report_style()
+PROC = ROOT / "data" / "processed"
+K = {}                             # key numbers as text, filled below and used in the running text
+```
+
+```{python}
+#| label: data-checks
+#| code-summary: "Load the data, check the splits and rebuild what is cheap to rebuild"
+data = F.get_data()                                # cohort, engineered features, raw baseline, patient-level splits
+cohort, spl = data.cohort, data.splits
+train = data.subset("train")                       # the sealed test split is never opened in this document
+X, XA, y, fold, groups = train.X, train.X_base, train.y, train.fold, train.groups
+
+# --- the test split is sealed ---------------------------------------------------------------------------------------
+try:
+    data.subset("test")
+    raise AssertionError("the test split must be sealed")
+except PermissionError:
+    pass
+
+# --- splits and folds: patient-disjoint, equal positive rate ----------------------------------------------------------
+pat, y_all = cohort["patient_nbr"], data.y
+is_test = (spl["split"] == "test").to_numpy()
+
+
+def describe(mask):
+    mask = np.asarray(mask)
+    return {"rows": int(mask.sum()), "patients": int(pat[mask].nunique()), "pos": int(y_all[mask].sum()), "rate": float(y_all[mask].mean() * 100)}
+
+
+PART = {"cohort": describe(np.ones(len(cohort), bool)), "train": describe(~is_test), "test": describe(is_test)}
+FOLD = {k: describe((spl["fold"] == k).to_numpy()) for k in range(5)}
+assert not set(pat[~is_test]) & set(pat[is_test]), "a patient is in both the training and the test split"
+for k in range(5):
+    assert not set(groups[fold == k]) & set(groups[fold != k]), f"a patient is shared between fold {k} and the other folds"
+saved_split = table("mod09_split_summary", index_col=0)
+assert int(saved_split.loc["train", "encounters"]) == PART["train"]["rows"] and int(saved_split.loc["test (sealed)", "positives"]) == PART["test"]["pos"]
+
+# --- extra partitions: rebuilt here, they must equal the saved ones -----------------------------------------------------
+extra = M.extra_folds(groups, y.to_numpy())
+saved_extra = pd.read_csv(PROC / "model_extra_folds.csv")
+assert (saved_extra["encounter_id"].to_numpy() == train.cohort["encounter_id"].to_numpy()).all()
+EX = {}
+for s, f in extra.items():
+    assert (saved_extra[f"fold_s{s}"].to_numpy() == f).all(), f"the saved extra partition (seed {s}) differs from the rebuilt one"
+    assert pd.Series(f).groupby(groups).nunique().max() == 1, f"partition {s} splits a patient"
+    cross = pd.crosstab(fold, f, normalize="index") * 100
+    rates = pd.Series(y.to_numpy()).groupby(f).mean() * 100
+    EX[s] = {"cross": cross, "max_overlap": float(cross.to_numpy().max()), "moved": float((f != fold).mean() * 100),
+             "rows": pd.Series(f).value_counts(), "rate_lo": float(rates.min()), "rate_hi": float(rates.max())}
+
+# --- the two feature sets and the preprocessing fitted per fold ---------------------------------------------------------
+E = F.feature_set("E_selected")
+kinds_E, kinds_A = F.feature_kinds(E), F.BASELINE_KINDS
+num_E = [c for c, k in kinds_E.items() if k == "numeric"]
+PREP = []
+for k in range(5):
+    tr = fold != k
+    pE = F.make_preprocessor(kinds_E, scale=True).fit(X.loc[tr, E])
+    pA = F.make_preprocessor(kinds_A, scale=True).fit(XA.loc[tr, list(kinds_A)])
+    F.assert_no_leakage(pE.get_feature_names_out())
+    F.assert_no_leakage(pA.get_feature_names_out())
+    caps = dict(zip(num_E, pE.named_transformers_["num"].named_steps["cap"].caps_))
+    means = dict(zip(num_E, pE.named_transformers_["num"].named_steps["scale"].mean_))
+    PREP.append({"fold": k, "rows": int(tr.sum()), "cap_labs": caps["num_lab_procedures"], "cap_meds": caps["num_medications"],
+                 "mean_meds": means["num_medications"], "cols_E": len(pE.get_feature_names_out()), "cols_A": len(pA.get_feature_names_out())})
+PREP = pd.DataFrame(PREP)
+saved_prep = table("mod09_prep_per_fold")
+assert np.allclose(saved_prep["mean of num_medications (scaler)"], PREP["mean_meds"]) and list(saved_prep["model columns, set A"]) == list(PREP["cols_A"])
+assert PREP["mean_meds"].round(6).nunique() == 5, "the claim that the scaler differs in every fold no longer holds"
+n_cols = {name: len(F.make_preprocessor(kd, scale=True).fit(fr[list(kd)]).get_feature_names_out()) for name, (fr, kd) in {"A": (XA, kinds_A), "E": (X, kinds_E)}.items()}
+
+
+def same_values(f):
+    a, b = X[f], train.cohort[f]
+    if kinds_E[f] == "categorical":
+        return bool((a.astype(str).to_numpy() == b.astype(object).where(b.notna(), "Missing").astype(str).to_numpy()).all())
+    return bool(np.allclose(a.astype(float), b.astype(float), equal_nan=True))
+
+
+unchanged = [f for f in E if f in set(cohort.columns) and same_values(f)]
+reg = F.feature_dictionary().set_index("feature")
+FSJ = json.loads((PROC / "feature_sets.json").read_text(encoding="utf-8"))
+n_step = pd.Series([int(v["step"]) for v in FSJ["dropped"].values()]).value_counts().to_dict()
+```
+
+```{python}
+#| label: results
+#| code-summary: "Cross-validation results of the notebook (read), with two consistency checks (one of them a new fit)"
+FS = table("mod09_fold_scores")
+SC = {key: g.set_index("fold")[M.METRICS] for key, g in FS.groupby(["run", "partition"])}
+sc = lambda run, part="saved folds": SC[(run, part)]
+PARTS = ["saved folds"] + [f"extra, seed {s}" for s in M.EXTRA_SEEDS]
+LAB = {"logreg": "Logistic regression", "lgbm": "LightGBM"}
+
+# (1) the runs with the settings of the feature-engineering stage equal its saved feature-set ladder
+ladder = table("fe08_ladder").set_index(["model", "set"])
+REPRO = []
+for m, n, run in [("logreg", "E selected", "logreg | E | weighted"), ("lgbm", "E selected", "lgbm | E | weighted"),
+                  ("logreg", "D + interactions", "logreg | D | weighted"), ("lgbm", "D + interactions", "lgbm | D | weighted")]:
+    REPRO.append({"model": LAB[m], "set": n, "ap": sc(run)["ap"].mean(), "ap_fe": ladder.loc[(m, n), "pr_auc"], "roc": sc(run)["roc_auc"].mean(), "roc_fe": ladder.loc[(m, n), "roc_auc"]})
+REPRO = pd.DataFrame(REPRO)
+max_dev = float(max((REPRO["ap"] - REPRO["ap_fe"]).abs().max(), (REPRO["roc"] - REPRO["roc_fe"]).abs().max()))
+assert max_dev < 1e-5, "the cross-validation code of this stage does not reproduce the feature-engineering ladder"
+
+# (2) a new fit of one run reproduces the fold scores that the notebook saved
+refit, _ = M.cv_fit(X, y, fold, kinds_E, fe_eval.make_model("logreg"), scale=True)
+assert np.allclose(refit[M.METRICS].to_numpy(), sc("logreg | E | weighted").to_numpy(), atol=1e-7), "a new fit differs from the saved fold scores"
+
+# --- paired comparisons ---------------------------------------------------------------------------------------------------
+G_SEL = {m: M.paired_gain(sc(f"{m} | D | weighted"), sc(f"{m} | E | weighted")) for m in LAB}          # gain of set E over set D
+G_W = {m: M.paired_gain(sc(f"{m} | E | unweighted"), sc(f"{m} | E | weighted")) for m in LAB}         # gain of the class weights
+R_FIRST = {m: M.rule_5b(sc(f"{m} | E | weighted"), sc(f"{m} | D | weighted")) for m in LAB}           # does set D replace set E?
+sd_E = {m: float(sc(f"{m} | E | weighted")["ap"].std()) for m in LAB}
+opt_bound = max(max(g["gain"] for g in G_SEL.values()), 0.0)        # optimism can only favour set E: its largest gain is the bound
+gap_models = float(sc("lgbm | E | weighted")["ap"].mean() - sc("logreg | E | weighted")["ap"].mean())
+
+# the statements of the text, checked
+assert G_SEL["lgbm"]["folds_better"] >= 4 and G_SEL["lgbm"]["gain"] > G_SEL["lgbm"]["se"], "LightGBM: the gain of set E over set D is no longer consistent"
+assert G_SEL["logreg"]["gain"] < 0, "logistic regression: the text says that set E scores lower than set D"
+assert abs(opt_bound - G_SEL["lgbm"]["gain"]) < 1e-12, "the text takes the bound of the optimism from the gain of LightGBM"
+assert all(abs(G_SEL[m]["gain"]) < sd_E[m] for m in LAB), "the effect of the selection is no longer inside the fold-to-fold standard deviation"
+assert all(g["gain"] < 0 for g in G_W.values()), "the text says that class weights do not improve the average precision"
+assert not any(r["replace"] for r in R_FIRST.values()), "the text says that set D does not replace set E"
+
+# --- tables derived from the out-of-fold predictions (saved by the notebook) ----------------------------------------------
+demo = table("mod09_weights_demo").set_index(["model", "class weights"])
+cal = table("mod09_weights_calibration")
+noise = table("mod09_metric_noise").set_index(["model", "partition"])
+exp_test = table("mod09_expected_test_precision", index_col=0)
+for m in LAB:                                      # the saved summaries equal the fold scores from which they were computed
+    for p in PARTS:
+        assert abs(noise.loc[(LAB[m], p), "AP mean"] - sc(f"{m} | E | weighted", p)["ap"].mean()) < 1e-9
+    assert abs(demo.loc[(LAB[m], "balanced"), "AP gain of the weights"] - G_W[m]["gain"]) < 1e-9
+prev = float(y.mean())
+NOSKILL = M.score_all(y, np.full(len(y), prev))
+spread_mean = {m: float(noise.loc[LAB[m], "AP mean"].max() - noise.loc[LAB[m], "AP mean"].min()) for m in LAB}
+sd_rng = {m: (float(noise.loc[LAB[m], "AP fold sd"].min()), float(noise.loc[LAB[m], "AP fold sd"].max())) for m in LAB}
+```
+
+```{python}
+#| label: key-numbers
+#| code-summary: "Key numbers: computed once here, then reused in the text"
+from scipy import stats as _st
+
+rate2 = lambda vals: f"{min(vals):.2f}" if f"{min(vals):.2f}" == f"{max(vals):.2f}" else f"{min(vals):.2f}–{max(vals):.2f}"
+count = lambda kd, *ks: sum(v in ks for v in kd.values())
+revlog = revision_table("09")
+rev_main = revlog[revlog["severity"].isin(["Error", "Inaccuracy", "Omission", "Deviation"])]      # the points that changed a number or a statement, and the deviations
+K.update({
+    "n_cohort": f"{PART['cohort']['rows']:,}", "n_train": f"{PART['train']['rows']:,}", "n_train_pat": f"{PART['train']['patients']:,}",
+    "n_test": f"{PART['test']['rows']:,}", "n_test_pat": f"{PART['test']['patients']:,}", "n_test_pos": f"{PART['test']['pos']:,}",
+    "rate": f"{PART['train']['rate']:.2f}", "rate_all": rate2([PART["train"]["rate"], PART["test"]["rate"]] + [v["rate"] for v in FOLD.values()]),
+    "fold_rows": f"{min(v['rows'] for v in FOLD.values()):,}–{max(v['rows'] for v in FOLD.values()):,}",
+    "fold_pos": f"{np.mean([v['pos'] for v in FOLD.values()]):,.0f}", "test_vs_fold": f"{PART['test']['rows'] / np.mean([v['rows'] for v in FOLD.values()]):.2f}",
+    "overlap": f"{max(v['max_overlap'] for v in EX.values()):.1f}", "moved": f"{min(v['moved'] for v in EX.values()):.0f}",
+    "in_A": str(len(kinds_A)), "in_E": str(len(kinds_E)), "cat_A": str(count(kinds_A, "categorical")), "cat_E": str(count(kinds_E, "categorical")),
+    "cols_A": str(n_cols["A"]), "cols_E": str(n_cols["E"]), "n_unchanged": str(len(unchanged)), "n_changed": str(len(E) - len(unchanged)),
+    "colsA_lo": str(PREP["cols_A"].min()), "colsA_hi": str(PREP["cols_A"].max()), "mean_lo": f"{PREP['mean_meds'].min():.3f}", "mean_hi": f"{PREP['mean_meds'].max():.3f}",
+    "max_dev": f"{max_dev:.6f}", "n_removed": str(sum(n_step.values())), "n65": str(n_step.get(65, 0)), "n66": str(n_step.get(66, 0)), "n67": str(n_step.get(67, 0)),
+    "sel_lr": sign(G_SEL["logreg"]["gain"]), "sel_gb": sign(G_SEL["lgbm"]["gain"]), "sel_lr_fb": str(G_SEL["logreg"]["folds_better"]), "sel_gb_fb": str(G_SEL["lgbm"]["folds_better"]),
+    "sel_gb_se": num(G_SEL["lgbm"]["se"]), "sel_lr_se": num(G_SEL["logreg"]["se"]), "opt": num(opt_bound), "opt_share": f"{opt_bound / gap_models * 100:.0f}",
+    "sdE_lo": num(min(sd_E.values())), "sdE_hi": num(max(sd_E.values())), "gap_models": num(gap_models),
+    "prev": f"{prev:.3f}", "w_mean_lr": f"{demo.loc[('Logistic regression', 'balanced'), 'mean predicted probability']:.2f}",
+    "w_mean_gb": f"{demo.loc[('LightGBM', 'balanced'), 'mean predicted probability']:.2f}",
+    "u_mean_lr": f"{demo.loc[('Logistic regression', 'none'), 'mean predicted probability']:.3f}", "u_mean_gb": f"{demo.loc[('LightGBM', 'none'), 'mean predicted probability']:.3f}",
+    "w_ratio": f"{demo.loc[('Logistic regression', 'balanced'), 'mean predicted probability'] / prev:.1f}",
+    "w_d_lr": sign(G_W["logreg"]["gain"]), "w_d_gb": sign(G_W["lgbm"]["gain"]), "w_fb_lr": str(G_W["logreg"]["folds_better"]), "w_fb_gb": str(G_W["lgbm"]["folds_better"]),
+    "br_u_lr": f"{sc('logreg | E | unweighted')['brier'].mean():.3f}", "br_w_lr": f"{sc('logreg | E | weighted')['brier'].mean():.3f}",
+    "br_u_gb": f"{sc('lgbm | E | unweighted')['brier'].mean():.3f}", "br_w_gb": f"{sc('lgbm | E | weighted')['brier'].mean():.3f}", "br_0": f"{NOSKILL['brier']:.3f}",
+    "sd_lr": f"{num(sd_rng['logreg'][0])} to {num(sd_rng['logreg'][1])}", "sd_gb": f"{num(sd_rng['lgbm'][0])} to {num(sd_rng['lgbm'][1])}",
+    "sd_max": num(max(sd_rng["logreg"][1], sd_rng["lgbm"][1])), "spread_lr": num(spread_mean["logreg"]), "spread_gb": num(spread_mean["lgbm"]),
+    "test_sd": num(float(exp_test.loc["LightGBM", "expected sd of AP on the test split"])), "test_hw": f"{float(exp_test.loc['LightGBM', 'rough 95% half-width on the test split']):.3f}",
+    "p_one_se": f"{_st.t.sf(1, 4):.2f}", "C_lr": f"{fe_eval.make_model('logreg').get_params()['C']:g}", "trees": str(fe_eval.make_model("lgbm").get_params()["n_estimators"]),
+    "seed_a": str(M.EXTRA_SEEDS[0]), "seed_b": str(M.EXTRA_SEEDS[1]), "unchanged_list": ", ".join(unchanged),
+    "first_lr": sign(R_FIRST["logreg"]["gain"]), "first_gb": sign(R_FIRST["lgbm"]["gain"]), "first_lr_fb": str(R_FIRST["logreg"]["folds_better"]), "first_gb_fb": str(R_FIRST["lgbm"]["folds_better"]),
+    "n_rev": str(len(revlog)), "n_rev_fixed": str(int((revlog["status"] == "Fixed").sum())), "n_rev_ok": str(int((revlog["severity"] == "Check passed").sum())),
+    "n_rev_inacc": str(int((revlog["severity"] == "Inaccuracy").sum())), "n_rev_clar": str(int((revlog["severity"] == "Clarity").sum())),
+    "n_rev_err": str(int((revlog["severity"] == "Error").sum())), "n_rev_dev": str(int((revlog["severity"] == "Deviation").sum())),
+})
+assert float(exp_test.loc["LightGBM", "expected sd of AP on the test split"]) > 3 * opt_bound, "the text says that a single test score cannot resolve the feature-set effects"
+assert (K["n_rev_err"], K["n_rev_dev"]) == ("1", "1"), "the text of the revision section describes one error and one deviation"
+# the corrected definition of the top 10%: a whole number of encounters, equal to the function of the feature-engineering stage
+for m in LAB:
+    assert abs(sc(f"{m} | E | weighted")["lift_top10"].mean() - ladder.loc[(m, "E selected"), "lift_top10"]) < 1e-5, "the lift differs from that of the feature-engineering stage"
+```
+
+# Summary {.unnumbered}
+
+This report describes Phase 9 of the modelling stage. In this phase, I set up the experiment in which models for 30-day readmission are trained, compared and finally tested. No candidate model is tuned in this phase. Before any tuned result exists, the phase fixes how the candidates are compared: the data splits, the preprocessing, the two feature sets, the metrics and the rule that selects the final model. The document computes counts, tables and figures when it is rendered. It uses the project code and the result tables that the notebook of the phase saved (@sec-origin). The code behind each result is available under "Show code".
+
+* **Splits.** I reused the patient-level split of the feature-engineering stage without change. The training split has `{python} K["n_train"]` encounters of `{python} K["n_train_pat"]` patients in five patient-grouped folds. The sealed test split has `{python} K["n_test"]` encounters of `{python} K["n_test_pat"]` patients. No patient is in two parts, and the positive rate is `{python} K["rate_all"]`% in each part (@tbl-split). I made two additional partitions of the training patients to confirm the final choice (@sec-extra).
+* **Preprocessing.** Capping, imputation, scaling and the pooling of rare levels are fitted on the training part of each fold (@tbl-prep). The selection of the engineered feature set was made one time on the whole training split. Its effect on the cross-validated average precision is `{python} K["sel_lr"]` for logistic regression and `{python} K["sel_gb"]` for LightGBM. The score of that set can therefore be too high by up to about `{python} K["opt"]` (@sec-optimism).
+* **Feature sets.** Set A has the `{python} K["in_A"]` original predictors (`{python} K["cols_A"]` model columns). Set E has the `{python} K["in_E"]` selected engineered features (`{python} K["cols_E"]` model columns). Only `{python} K["n_unchanged"]` features of set E are original columns with identical values. The comparison of the two sets therefore compares the raw data with the whole engineering pipeline (@sec-sets).
+* **Metrics.** Average precision is the primary metric, and ROC-AUC is the secondary metric. I added the Brier score, the log loss, and the lift and recall in the top 10% of the scores. The models of the feature-engineering stage show why the first two are necessary. With balanced class weights, their mean predicted probability is `{python} K["w_mean_lr"]` and `{python} K["w_mean_gb"]`, but the observed rate is `{python} K["prev"]`. Average precision does not show this (@sec-weights).
+* **Noise.** The average precision of one model changes between folds with a standard deviation of up to `{python} K["sd_max"]`. The mean of five folds changes between partitions by about `{python} K["spread_gb"]`. Differences between feature sets are of that size (@sec-noise).
+* **Selection rule.** A more complex candidate replaces a simpler candidate only if three conditions hold. Its gain in average precision must be positive in four or five of the five folds. The gain must be more than one standard error of the paired difference. The gain must stay positive on both additional partitions. If not, the simpler candidate is kept (@sec-rule).
+* **Revision.** I checked the phase before I wrote this report. One correction changed a number: the lift, by up to 0.002. No correction changed a conclusion (@sec-revision).
+
+# Scope and methods {#sec-method}
+
+## Task and position of this phase
+
+The task is to predict, at discharge, if a patient with diabetes is readmitted to hospital within 30 days [@strack2014]. The two preceding reports describe the exploratory analysis and the feature-engineering stage. The modelling stage has six phases (Phases 9 to 14). Phase 9 agrees with steps 1 to 5 of the modelling plan. @tbl-steps lists these steps. For each step, it shows if the step was taken over from the feature-engineering stage, done as planned, or changed. Two steps were changed. Two steps were added (2b and 5b) when I adjusted the plan to the results of the earlier stages.
+
+```{python}
+#| label: tbl-steps
+#| tbl-cap: "Steps of Phase 9 and their status."
+md_table(pd.DataFrame([
+    ("1", "Keep the patient-level split into training data and test data. Do not touch the test split.", "Reused", "@sec-splits"),
+    ("2", "Patient-grouped cross-validation in the training split.", "Reused", "@sec-splits"),
+    ("2b", "Two additional fold partitions of the same training patients, to confirm the final choice.", "Added", "@sec-extra"),
+    ("3", "Imputation, encoding, scaling and feature selection inside the modelling pipeline.", "Changed: the preprocessing is inside the pipeline. The feature selection is not. Its optimism is reported instead.", "@sec-prep"),
+    ("4", "Two feature sets, compared on the same folds.", "As planned", "@sec-sets"),
+    ("5", "Average precision as the primary metric. ROC-AUC and calibration.", "Changed: the Brier score, the log loss, and the lift and recall in the top 10% were added.", "@sec-metrics"),
+    ("5b", "A selection rule that is fixed before any model is tuned.", "Added", "@sec-rule"),
+], columns=["Step", "Content", "Status", "Section"]), widths=[0.6, 5, 5, 1.3])
+```
+
+## Models used as measuring instruments
+
+No candidate model is trained in this phase. Some measurements need a model: the effect of the feature selection, the effect of class weights and the noise of a metric. For these, I used the two models of the feature-engineering stage with their settings unchanged. These are a logistic regression with an L2 penalty (C = `{python} K["C_lr"]`) and LightGBM [@ke2017] with `{python} K["trees"]` trees. Both use balanced class weights. The preprocessing is that of the feature-engineering stage, built with scikit-learn [@pedregosa2011]. Numeric features are capped at the 99.5th percentile of the training data and median-imputed. For the linear model, they are also standardised. Categorical features are one-hot encoded, and levels with less than 1% of the rows are put together.
+
+## Origin of the numbers {#sec-origin}
+
+The document recomputes the cohort, the splits, the additional partitions, the preprocessing fitted in each fold and the description of the two feature sets when it is rendered. The cross-validation results come from the notebook of the phase (`notebooks/03_task1_readmission/mod_09_experiment_setup.ipynb`, about six minutes). The document reads them from the tables that the notebook saved in `reports/tables/`. Three checks connect them to the code. The additional partitions that are rebuilt at rendering are equal to the saved ones. The runs with the settings of the feature-engineering stage give its saved feature-set ladder again (largest deviation `{python} K["max_dev"]`; the ladder is saved with five decimals). A new fit of one of the runs, made at rendering, gives the saved fold scores again. The test split stays sealed. Only its size and its number of positive encounters are read, as in the feature-engineering report.
+
+# Data splits {#sec-splits}
+
+## Training split, test split and folds
+
+```{python}
+#| label: tbl-split
+#| tbl-cap: "The modelling cohort, the training split with its five validation folds, and the sealed test split."
+rng = lambda vals, fmt="{:,}": fmt.format(min(vals)) if fmt.format(min(vals)) == fmt.format(max(vals)) else f"{fmt.format(min(vals))}–{fmt.format(max(vals))}"
+rows = [
+    ("Modelling cohort", f"{PART['cohort']['rows']:,}", f"{PART['cohort']['patients']:,}", f"{PART['cohort']['pos']:,}", f"{PART['cohort']['rate']:.2f}%"),
+    ("Training split (80% of the patients)", f"{PART['train']['rows']:,}", f"{PART['train']['patients']:,}", f"{PART['train']['pos']:,}", f"{PART['train']['rate']:.2f}%"),
+    ("Each of the five validation folds", rng([v["rows"] for v in FOLD.values()]), rng([v["patients"] for v in FOLD.values()]),
+     rng([v["pos"] for v in FOLD.values()]), rng([v["rate"] for v in FOLD.values()], "{:.2f}") + "%"),
+    ("Test split (20% of the patients, sealed)", f"{PART['test']['rows']:,}", f"{PART['test']['patients']:,}", f"{PART['test']['pos']:,}", f"{PART['test']['rate']:.2f}%"),
+]
+md_table(pd.DataFrame(rows, columns=["Part", "Encounters", "Patients", "Positive", "Positive rate"]), widths=[5, 1.5, 1.5, 1.4, 1.5], align=["l", "r", "r", "r", "r"])
+```
+
+I reused the split of the feature-engineering stage without change (@tbl-split). The document reads it from `data/processed/splits.csv`. When the document is rendered, it asserts three facts. No patient is in both the training split and the test split. No patient is in two folds. `ModelData.subset("test")` still raises an error. Because the saved folds are reused, each result of the modelling stage can be compared with the feature-set ladder of the feature-engineering report.
+
+Each validation fold contains about `{python} K["fold_pos"]` positive encounters. The test split contains `{python} K["n_test_pos"]`. The test split is therefore only `{python} K["test_vs_fold"]` times the size of one fold. A single score on the test split is only a little more precise than the score of one fold (@sec-noise).
+
+## Additional partitions for confirmation {#sec-extra}
+
+The feature-engineering stage showed that candidate models differ by about 0.001 in their scores. But the score of one model changes by several times that amount from fold to fold. A decision based on five folds can therefore depend on which patients are in the same fold. I made two more partitions of the same training patients. I used the function that made the saved folds, `group_stratified_folds()`, with the seeds `{python} K["seed_a"]` and `{python} K["seed_b"]` (@tbl-extra). They are saved in `data/processed/model_extra_folds.csv`.
+
+```{python}
+#| label: tbl-extra
+#| tbl-cap: "The two additional partitions of the training split into five patient-grouped folds."
+md_table(pd.DataFrame([(f"Seed {s}", f"{v['rows'].min():,}–{v['rows'].max():,}", rate2([v["rate_lo"], v["rate_hi"]]) + "%", "0", f"{v['max_overlap']:.1f}%", f"{v['moved']:.1f}%")
+                       for s, v in EX.items()],
+                      columns=["Partition", "Encounters per fold", "Positive rate per fold", "Patients in two folds", "Largest share of a saved fold in one new fold", "Encounters that change fold"]),
+         widths=[1.2, 1.8, 1.8, 1.6, 2.6, 2], align=["l", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-overlap
+#| fig-cap: "Percentage of the encounters of each saved fold that fall into each fold of the first additional partition."
+#| fig-alt: "Heat map with five rows and five columns. All twenty-five cells have nearly the same light colour, with values close to twenty per cent."
+s0 = M.EXTRA_SEEDS[0]
+fig, ax = plt.subplots(figsize=(4.6, 2.9))
+sns.heatmap(EX[s0]["cross"].rename_axis(index="saved fold", columns=f"fold in the additional partition (seed {s0})"), annot=True, fmt=".1f", cmap="Blues",
+            vmin=0, vmax=100, annot_kws={"size": 8.5}, cbar_kws={"label": "% of the saved fold"}, ax=ax)
+show()
+```
+
+An identical partition puts 100% of a saved fold in one new fold. An unrelated partition puts 20% there. The largest share found is `{python} K["overlap"]`%, and `{python} K["moved"]`% of the encounters change fold (@fig-overlap). The additional partitions are therefore almost unrelated to the saved partition. But they contain the same patients. They can show if a decision depends on how the patients are grouped into folds. They cannot show if the decision holds for new patients. Only the test split can show this.
+
+# Preprocessing and feature selection {#sec-prep}
+
+## Preprocessing fitted inside each fold
+
+Each step that learns from data is part of the pipeline. It is fitted on the training part of a fold only. These steps are the cap at the 99.5th percentile, the imputation, the standardisation and the pooling of rare levels. `cv_fit_many()` (in `src/modeling.py`) fits the preprocessor of the feature-engineering stage, `make_preprocessor()`, one time for each fold on the training part. Then it applies the preprocessor to the validation part. @tbl-prep shows the evidence: the fitted quantities change from fold to fold. If they were computed one time on all data, they would be the same in each fold.
+
+```{python}
+#| label: tbl-prep
+#| tbl-cap: "Quantities learned by the preprocessor in each fold (from the training part only)."
+md_table(pd.DataFrame({"Fold held out": PREP["fold"], "Encounters used to fit": [f"{v:,}" for v in PREP["rows"]],
+                       "Cap of `num_lab_procedures`": [f"{v:.1f}" for v in PREP["cap_labs"]], "Cap of `num_medications`": [f"{v:.1f}" for v in PREP["cap_meds"]],
+                       "Mean of `num_medications` (scaler)": [f"{v:.3f}" for v in PREP["mean_meds"]], "Model columns, set E": PREP["cols_E"], "Model columns, set A": PREP["cols_A"]}),
+         widths=[1.2, 1.8, 2, 2, 2.4, 1.6, 1.6], align=["r"] * 7)
+```
+
+The mean that standardises `num_medications` has five different values (`{python} K["mean_lo"]` to `{python} K["mean_hi"]`). The number of model columns of set A is from `{python} K["colsA_lo"]` to `{python} K["colsA_hi"]`. The reason is that a level can reach the 1% limit in one training part but not in another. `assert_no_leakage()` confirms for each fold that no identifier, no label and no patient-history column gets into a model matrix.
+
+## Optimism of the feature selection {#sec-optimism}
+
+The plan asks for feature selection inside the pipeline. But the selection of set E (`{python} K["in_E"]` of 113 features) was made one time in the feature-engineering stage, on the whole training split. It was not repeated in each fold. A cross-validated score of set E on that split can therefore be a little too high [@cawley2010]. I kept set E as a fixed list. This is correct because the selection never used the test split. Instead of a selection in each fold, I measured the effect of the selection. I compared set D (all 113 features, no selection) with set E on the same folds (@tbl-optimism, @fig-optimism). The difference contains all that the selection gained, from real benefit or from optimism.
+
+```{python}
+#| label: tbl-optimism
+#| tbl-cap: "Average precision of the unselected set D and of the selected set E (five saved folds, models of the feature-engineering stage), and the paired difference."
+md_table(pd.DataFrame([(LAB[m], num(sc(f"{m} | D | weighted")["ap"].mean()), num(sc(f"{m} | E | weighted")["ap"].mean()), sign(G_SEL[m]["gain"]), num(G_SEL[m]["se"]),
+                        f"{G_SEL[m]['folds_better']} of 5", num(sd_E[m])) for m in LAB],
+                      columns=["Model", "Set D (113 features)", "Set E (80 features)", "E minus D", "Standard error", "Folds in which E is better", "Fold sd of set E"]),
+         widths=[2.2, 1.7, 1.7, 1.3, 1.4, 1.8, 1.5], align=["l", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-optimism
+#| fig-cap: "Average precision of set E minus that of set D in each of the five saved folds."
+#| fig-alt: "Grouped bar chart with five folds on the horizontal axis. The bars of logistic regression are negative in two folds and positive in three. The bars of LightGBM are positive in four folds and a little negative in one. All bars are small."
+fig, ax = plt.subplots(figsize=(6.5, 2.7))
+for off, (m, col) in zip((-0.18, 0.18), [("logreg", BLUE), ("lgbm", ORANGE)]):
+    ax.bar(np.arange(5) + off, (sc(f"{m} | E | weighted")["ap"] - sc(f"{m} | D | weighted")["ap"]).to_numpy(), width=0.34, color=col, label=LAB[m])
+ax.axhline(0, color="#333", lw=1)
+ax.set_xticks(range(5))
+ax.set_xticklabels([f"fold {k}" for k in range(5)])
+ax.set_ylabel("AP of set E minus AP of set D")
+ax.legend(frameon=False, loc="lower right")
+ax.grid(axis="x", visible=False)
+show()
+```
+
+The selection changes the average precision by `{python} K["sel_lr"]` for logistic regression (set E is better in `{python} K["sel_lr_fb"]` of 5 folds). It changes it by `{python} K["sel_gb"]` for LightGBM (`{python} K["sel_gb_fb"]` of 5 folds). Both differences are much smaller than the standard deviation between folds (`{python} K["sdE_lo"]` to `{python} K["sdE_hi"]`). Optimism can only make the selected set look better. For logistic regression, set E scores lower than set D. There is therefore no sign of optimism. For LightGBM, the gain is small but consistent. It is positive in `{python} K["sel_gb_fb"]` of 5 folds and is more than its standard error of `{python} K["sel_gb_se"]`. Optimism gives a gain of this type. Here, I cannot distinguish it from a real benefit of the removal of uninformative features. The cross-validated average precision of set E can therefore be too high by up to about `{python} K["opt"]`. This bound assumes that the removal of almost constant, duplicated and noise-level features does not really harm a model. For comparison, the bound is `{python} K["opt_share"]`% of the difference between the two model families (`{python} K["gap_models"]`).
+
+Of the `{python} K["n_removed"]` features that were removed, `{python} K["n65"]` were almost constant and `{python} K["n66"]` were redundant copies. These two rules put features in groups without the outcome. The outcome was used only to choose which copy to keep. The other `{python} K["n67"]` features were at the noise level. This is the only rule that the outcome controls. @sec-actions gives the consequence for the next phases. The unbiased value will come from the test split.
+
+# The two feature sets {#sec-sets}
+
+```{python}
+#| label: tbl-sets
+#| tbl-cap: "The two feature sets that the modelling stage compares (model columns after the preprocessor is fitted on the whole training split)."
+blocks = reg.loc[E, "block"].value_counts()
+md_table(pd.DataFrame([
+    ("A: original features", len(kinds_A), count(kinds_A, "numeric"), count(kinds_A, "ordinal", "binary"), count(kinds_A, "categorical"), n_cols["A"],
+     "All original predictors with the cleaning that training needs: numbers unchanged, categories one-hot encoded, diagnosis codes cut to three digits."),
+    ("E: engineered features", len(kinds_E), count(kinds_E, "numeric"), count(kinds_E, "ordinal", "binary"), count(kinds_E, "categorical"), n_cols["E"],
+     "The features selected in the feature-engineering stage: " + ", ".join(f"{n} from the {b} block" for b, n in blocks.items()) + "."),
+], columns=["Set", "Inputs", "Numeric", "Ordinal or binary", "Categorical", "Model columns", "Content"]), widths=[2, 0.9, 1, 1.2, 1.2, 1.1, 6], align=["l", "r", "r", "r", "r", "r", "l"])
+```
+
+`build_baseline()` builds set A. Set E is the list that `feature_set("E_selected")` returns (@tbl-sets). Set E is not set A with more columns. It replaces original columns with cleaned and engineered ones. For example, the 23 drug columns of set A become a small number of drug features and drug classes. The three diagnosis codes become disease families and comorbidity indicators. Only `{python} K["n_unchanged"]` of the `{python} K["in_E"]` features of set E are original columns with identical values (`{python} K["unchanged_list"]`). The other `{python} K["n_changed"]` are cleaned or engineered. The comparison of set A with set E therefore shows if the engineering pipeline as a whole improves a model. It does not show if a few added columns improve it. Set E has more inputs, but it has fewer model columns (`{python} K["cols_E"]` compared with `{python} K["cols_A"]`), because most of its inputs are numeric, ordinal or binary.
+
+# Metrics {#sec-metrics}
+
+## The metric set
+
+```{python}
+#| label: tbl-metrics
+#| tbl-cap: "Metrics of the modelling stage, the question that each metric answers, and their values for a model without skill (a constant score equal to the positive rate of the training split)."
+md_table(pd.DataFrame([
+    ("Average precision (primary)", "Ranking of the positive encounters. The area under the precision–recall curve.", "Are the readmitted encounters at the top of the ranking?", "higher", num(NOSKILL["ap"])),
+    ("ROC-AUC (secondary)", "Probability that a positive encounter is ranked above a negative one.", "Is a readmitted encounter ranked above an encounter without readmission?", "higher", num(NOSKILL["roc_auc"])),
+    ("Brier score", "Mean squared error of the predicted probability. Sensitive to calibration.", "Is the predicted probability near the outcome that occurred?", "lower", num(NOSKILL["brier"])),
+    ("Log loss", "Penalty for confident but wrong probabilities. Sensitive to calibration.", "Is the model confident only when it is correct?", "lower", num(NOSKILL["log_loss"])),
+    ("Lift in the top 10%", "Positive rate among the 10% highest scores, divided by the overall positive rate.", "How many times more readmissions are in the flagged 10% than in a random 10%?", "higher", f"{NOSKILL['lift_top10']:.2f}"),
+    ("Recall in the top 10%", "Share of all readmissions that lie among the 10% highest scores.", "Which share of all readmissions is in the flagged 10%?", "higher", f"{NOSKILL['recall_top10']:.2f}"),
+], columns=["Metric", "What it measures", "Question it answers", "Better", "Without skill"]), widths=[2.3, 4.5, 4.5, 0.9, 1.2], align=["l", "l", "l", "l", "r"])
+```
+
+Average precision is the primary metric, as planned. With about one positive encounter in nine, it gives more information than the ROC-AUC. The reason is that it is related to the positive rate: a model with no skill gets the positive rate itself [@saito2015]. The ROC-AUC is the secondary ranking metric. It also allows a comparison with the earlier reports. Average precision and ROC-AUC depend only on the order of the predictions. But the plan reports individual risks and flags patients. I therefore added two types of metric (@tbl-metrics). The Brier score [@brier1950] and the log loss respond to probabilities that are too high or too low. The lift and recall in the top 10% describe the operating point at which patients will be flagged. The top 10% is a whole number of encounters, rounded down, as in the feature-engineering stage. Scores that are tied at the limit share the remaining places equally. A constant score therefore has a lift of exactly 1.
+
+## Why metrics that respond to calibration are needed {#sec-weights}
+
+Both models of the feature-engineering stage were trained with balanced class weights. To show what a ranking metric cannot see, I fitted the same models with and without these weights, on set E and on the same folds (@tbl-weights, @fig-weights). This comparison only explains the choice of metrics. Step 13 decides if the final model uses class weights.
+
+```{python}
+#| label: tbl-weights
+#| tbl-cap: "The models of the feature-engineering stage with and without balanced class weights (set E, five saved folds; the mean predicted probability and the calibration slope are computed from the out-of-fold predictions)."
+rows = []
+for m in LAB:
+    for w, run in (("balanced", f"{m} | E | weighted"), ("none", f"{m} | E | unweighted")):
+        d = demo.loc[(LAB[m], w)]
+        rows.append((LAB[m] if w == "balanced" else "", w, num(sc(run)["ap"].mean()), num(sc(run)["roc_auc"].mean()), f"{d['mean predicted probability']:.3f}",
+                     f"{sc(run)['brier'].mean():.3f}", f"{sc(run)['log_loss'].mean():.3f}", f"{d['calibration slope']:.2f}"))
+md_table(pd.DataFrame(rows, columns=["Model", "Class weights", "Average precision", "ROC-AUC", "Mean predicted probability", "Brier score", "Log loss", "Calibration slope"]),
+         widths=[2.2, 1.3, 1.5, 1.2, 2, 1.2, 1.1, 1.5], align=["l", "l", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-weights
+#| fig-cap: "Observed readmission rate against mean predicted probability in ten groups of equal size (out-of-fold predictions, set E; whiskers: 95% Wilson interval). The dashed diagonal is perfect calibration."
+#| fig-alt: "Two panels, one for logistic regression and one for LightGBM. In both panels, the curve of the model without class weights is on the diagonal in the lower left corner. The curve of the model with balanced weights is far to the right of the diagonal and below it."
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.3), sharey=True)
+for ax, m in zip(axes, LAB):
+    part = cal[cal["model"] == LAB[m]]
+    M.reliability_plot({"balanced class weights": part[part["weights"] == "weighted"], "no class weights": part[part["weights"] == "unweighted"]}, ax, colors=[RED, BLUE], limit=0.85)
+    ax.set_title(LAB[m])
+axes[1].set_ylabel("")
+plt.tight_layout()
+show()
+```
+
+With balanced class weights, the mean predicted probability is `{python} K["w_mean_lr"]` for logistic regression and `{python} K["w_mean_gb"]` for LightGBM. But only `{python} K["prev"]` of the encounters are positive. The predicted risks are therefore about `{python} K["w_ratio"]` times too high. Without weights, the mean prediction is `{python} K["u_mean_lr"]` and `{python} K["u_mean_gb"]`. The ranking metrics change little, and the change does not favour the weights. The average precision changes by `{python} K["w_d_lr"]` (the weighted model is better in `{python} K["w_fb_lr"]` of 5 folds) and by `{python} K["w_d_gb"]` (`{python} K["w_fb_gb"]` of 5 folds). But the Brier score increases from `{python} K["br_u_lr"]` to `{python} K["br_w_lr"]` and from `{python} K["br_u_gb"]` to `{python} K["br_w_gb"]`. This is worse than the `{python} K["br_0"]` of a model with no skill. A weighted model therefore ranks almost as well as an unweighted model (here, a little worse). But it gives risks that are several times too high. Average precision alone does not show this. The Brier score and the reliability curve show it. @vancalster2019 explain why calibration is important for models that give individual risks.
+
+## Noise of the metrics {#sec-noise}
+
+The same model gets a different score in each fold. To measure this noise, I scored the two models on set E in the five saved folds and in the five folds of each additional partition (@tbl-noise, @fig-noise).
+
+```{python}
+#| label: tbl-noise
+#| tbl-cap: "Average precision and ROC-AUC of the two models on set E in the saved folds and in the two additional partitions (mean and standard deviation over five folds)."
+rows = []
+for m in LAB:
+    for i, p in enumerate(PARTS):
+        s_ = sc(f"{m} | E | weighted", p)
+        rows.append((LAB[m] if i == 0 else "", "Saved folds" if i == 0 else f"Additional partition, seed {M.EXTRA_SEEDS[i - 1]}", pm(s_["ap"].mean(), s_["ap"].std()),
+                     f"{s_['ap'].min():.4f}–{s_['ap'].max():.4f}", pm(s_["roc_auc"].mean(), s_["roc_auc"].std())))
+md_table(pd.DataFrame(rows, columns=["Model", "Partition", "Average precision", "Range over the folds", "ROC-AUC"]), widths=[2.2, 2.8, 2.2, 2.2, 2.2], align=["l", "l", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-noise
+#| fig-cap: "Average precision in each fold (points) and its mean over five folds (bars), for the saved folds and the two additional partitions."
+#| fig-alt: "Dot plot with three groups on the horizontal axis. In each group, the five points of LightGBM are mostly above the five points of logistic regression. The points of one model are spread over one to two hundredths. The horizontal bars that mark the means are at almost the same height in all three groups."
+fig, ax = plt.subplots(figsize=(6.5, 2.9))
+for off, (m, col) in zip((-0.14, 0.14), [("logreg", BLUE), ("lgbm", ORANGE)]):
+    for i, p in enumerate(PARTS):
+        v = sc(f"{m} | E | weighted", p)["ap"]
+        ax.scatter(np.full(5, i + off), v, color=col, alpha=0.55, s=22, label=f"{LAB[m]}: one fold" if i == 0 else None)
+        ax.hlines(v.mean(), i + off - 0.11, i + off + 0.11, color=col, lw=2.5, label=f"{LAB[m]}: mean of five folds" if i == 0 else None)
+ax.set_xticks(range(3))
+ax.set_xticklabels(["saved folds"] + [f"additional partition\n(seed {s})" for s in M.EXTRA_SEEDS])
+ax.set_ylabel("average precision")
+ax.legend(frameon=False, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.2), fontsize=8.5)
+ax.grid(axis="x", visible=False)
+show()
+```
+
+In one partition, the average precision of a model changes between folds with a standard deviation of `{python} K["sd_lr"]` for logistic regression and `{python} K["sd_gb"]` for LightGBM, depending on the partition. The mean of five folds is much more stable. Across the three partitions, it changes by `{python} K["spread_lr"]` and `{python} K["spread_gb"]`. This has two consequences. First, five folds separate the two model families, which differ by `{python} K["gap_models"]`. But a difference of about 0.001 (the size of the effects of the feature sets) is as large as the movement of the mean between partitions. Such differences must be judged on the paired differences in each fold and confirmed on other partitions. Second, the test split is `{python} K["test_vs_fold"]` times the size of a fold. A single average precision on it is therefore expected to have a standard deviation of about `{python} K["test_sd"]`, or about ±`{python} K["test_hw"]` at the 95% level. This value scales the pooled standard deviation of the fifteen folds to the size of the test split. It is a rough expectation. It is not the interval that will be reported, which will come from a bootstrap over patients. It shows before the test that the test split can confirm the level of performance. But a single score on it cannot resolve differences of 0.001. Later, in Phase 12, I replaced this rough expectation with a bootstrap over patients on a validation fold. That bootstrap gave a wider value, and the wider value is the one to use.
+
+# The selection rule {#sec-rule}
+
+The candidates of this stage are probably close to each other. If I chose the candidate with the highest mean score, the choice would be partly a matter of chance. The score of the chosen candidate would also be too high [@cawley2010]. I therefore wrote down the rule before I tuned any model. `rule_5b()` (`src/modeling.py`) applies the rule. Its self-test covers each condition (@tbl-rule).
+
+```{python}
+#| label: tbl-rule
+#| tbl-cap: "The selection rule of step 5b."
+saved_rule = table("mod09_selection_rule")
+assert {"primary metric", "(a) consistency", "(b) size", "(c) confirmation", "ties", "procedure", "hyperparameters", "not used for selection"} == set(saved_rule["item"])
+md_table(pd.DataFrame([
+    ("Primary metric", "The candidates are compared by their mean average precision over the five saved folds."),
+    ("(a) Consistency", "The paired gain of the more complex candidate is positive in 4 or 5 of the 5 folds."),
+    ("(b) Size", "Its mean paired gain is more than one standard error of the paired difference (the standard deviation of the five differences divided by √5)."),
+    ("(c) Confirmation", f"Its mean paired gain is positive on each of the two additional partitions (seeds {M.EXTRA_SEEDS[0]} and {M.EXTRA_SEEDS[1]})."),
+    ("Decision", "The more complex candidate replaces the simpler one only if (a), (b) and (c) hold. If not, the simpler candidate is kept."),
+    ("Procedure", "The candidates are challenged in the order of @tbl-order. The simplest candidate holds the place first. Each next candidate is compared with the current holder. The holder after the last comparison is selected."),
+    ("Hyperparameters", "In one model family, the configuration with the highest mean average precision on the saved folds is chosen. This choice is optimistic. It is therefore subject to condition (c) and to the test split."),
+    ("Not used for selection", "The test split. ROC-AUC, Brier score and lift are reported, but they do not decide."),
+], columns=["Item", "Rule"]), widths=[2, 9])
+```
+
+```{python}
+#| label: tbl-order
+#| tbl-cap: "The candidates in the order of simplicity that the rule uses."
+order = table("mod09_simplicity_order")
+assert list(order["candidate"]) == ["Dummy model", "Minimal logistic regression", "Logistic regression, set E", "Logistic regression, set A", "LightGBM, set E", "LightGBM, set A"]
+md_table(pd.DataFrame([
+    (1, "Dummy model", "A constant score (the positive rate).", "The floor that every model must exceed."),
+    (2, "Minimal logistic regression", "Three inputs: `number_inpatient`, `discharge_grp`, `age_ord`.", "The level that added complexity must exceed."),
+    (3, "Logistic regression, set E", f"{len(kinds_E)} engineered features.", "Linear, with readable coefficients and fewer model columns than set A."),
+    (4, "Logistic regression, set A", f"{len(kinds_A)} original features.", "Linear. The reference for the question if the engineered features help."),
+    (5, "LightGBM, set E", f"{len(kinds_E)} engineered features.", "Non-linear. Importances instead of coefficients."),
+    (6, "LightGBM, set A", f"{len(kinds_A)} original features.", "Non-linear, with the largest number of model columns."),
+], columns=["Rank", "Candidate", "Inputs", "Reason for the position"]), widths=[0.7, 2.8, 4, 4.5], align=["r", "l", "l", "l"])
+```
+
+In a model family, set E is ranked as simpler than set A. It has fewer model columns and documented definitions. A model without class weights is ranked as simpler than a model with class weights, because the weighted model needs a recalibration (@sec-weights). The thresholds of conditions (a) and (b) are conventions. They are not a significance test. With five folds, a mean gain of one standard error agrees with a one-sided *p*-value of about `{python} K["p_one_se"]` under a *t* distribution with four degrees of freedom. The rule is asymmetric on purpose. It does not ask if two candidates are different. It asks if there is sufficient evidence to accept a more complex candidate.
+
+## First use of the rule
+
+As a first use, I applied the rule to this question: is the larger set D (113 features) better than the selected set E? Set E is the simpler candidate, and set D is the challenger (@tbl-first).
+
+```{python}
+#| label: tbl-first
+#| tbl-cap: "First use of the selection rule: set D as challenger of set E (five saved folds, models of the feature-engineering stage)."
+md_table(pd.DataFrame([(LAB[m], sign(R_FIRST[m]["gain"]), num(R_FIRST[m]["se"]), f"{R_FIRST[m]['folds_better']} of 5", "yes" if R_FIRST[m]["folds_better"] >= 4 else "no",
+                        "yes" if R_FIRST[m]["gain"] > R_FIRST[m]["se"] else "no", "set D replaces set E" if R_FIRST[m]["replace"] else "set E is kept") for m in LAB],
+                      columns=["Model", "Gain of D over E", "Standard error", "Folds in which D is better", "(a)", "(b)", "Outcome"]),
+         widths=[2.2, 1.6, 1.4, 2, 0.7, 0.7, 2.2], align=["l", "r", "r", "r", "l", "l", "l"])
+```
+
+Set D does not satisfy the rule for either model. Its gain is `{python} K["first_lr"]` in `{python} K["first_lr_fb"]` of 5 folds for logistic regression and `{python} K["first_gb"]` in `{python} K["first_gb_fb"]` of 5 folds for LightGBM. Set E therefore stays the engineered feature set of the modelling stage. Condition (c) is not necessary when (a) or (b) already fails.
+
+# Revision {#sec-revision}
+
+I checked the phase after the notebook was run and before I wrote this report. @tbl-revision gives the `{python} len(rev_main)` points that changed a number or a statement, or that are a deviation from the plan.
+
+* **Number.** One point was about a computed quantity. The top 10% of the scores had been taken as a fractional number of encounters. This changed the lift by up to 0.002 compared with the feature-engineering stage (point 7). I corrected it.
+* **Statements.** The results did not support `{python} K["n_rev_inacc"]` statements as they were written. I corrected them.
+* **Plan.** One point is a deviation from the plan (@sec-deviations).
+* **Result.** No correction changed a conclusion. The numbers in this report are those of the corrected run.
+
+The other `{python} len(revlog) - len(rev_main)` points were checks that passed, or changes of wording and display. The complete log is `reports/tables/mod09_revision_log.csv`.
+
+```{python}
+#| label: tbl-revision
+#| tbl-cap: "Revision of Phase 9: the points that changed a number or a statement, and the deviation from the plan. The numbers are those of the complete log."
+md_table(rev_main.drop(columns="status").rename(columns={"no": "No.", "area": "Area", "finding": "Finding", "severity": "Class", "action": "Action"}),
+         widths=[0.6, 1.8, 5.4, 1.3, 4.6], align=["r", "l", "l", "l", "l"])
+```
+
+# Deviations from the plan {#sec-deviations}
+
+```{python}
+#| label: tbl-deviations
+#| tbl-cap: "Deviations of Phase 9 from the adjusted modelling plan."
+md_table(pd.DataFrame([
+    ("Use of the additional partitions", "The plan keeps the additional partitions for the confirmation of the final shortlist in step 14.",
+     "I also used them one time in this phase, with the two fixed models of the feature-engineering stage. I measured how much the mean score moves between partitions (@sec-noise). No candidate was tuned or chosen with them."),
+    ("Cross-validation runs in a set-up phase", "The plan describes this phase as a check of existing components.",
+     "I added ten cross-validation runs with the fixed models. They measure the effect of the feature selection, show why the added metrics are necessary and measure the noise."),
+    ("Selection rule", "The plan gives conditions (a) to (c) and the treatment of ties.",
+     "I added two items before any tuning: the procedure (candidates are challenged in the order of simplicity) and the position of class weights in that order."),
+    ("Feature selection inside the pipeline", "Step 3 of the original plan asks for a selection that is fitted in each fold.",
+     "As the adjusted plan expects, the selection is not repeated in each fold. Its possible optimism is reported (@sec-optimism)."),
+    ("Counts of the test split", "The test split must stay untouched.",
+     "Its number of encounters, patients and positive encounters is read, as in the feature-engineering report. No row of it enters a fit or a score."),
+], columns=["Subject", "Plan", "What was done"]), widths=[2.2, 3.6, 6.2])
+```
+
+# Actions to do in Phase 10 {#sec-actions}
+
+1. **I will train the baselines on the saved folds with `cv_fit_many()`.** The preprocessing is then fitted in each fold. Before I change any setting, I will reproduce the remaining rows of the feature-set ladder (set A).
+2. **I will train the baselines without class weights.** Balanced weights do not improve the average precision, and they make the predicted probabilities about `{python} K["w_ratio"]` times too high (@sec-weights). I will compare weighted variants, but I will not adopt them by default.
+3. **I will report the Brier score and the log loss next to the average precision** for each baseline. I will also report the lift and recall in the top 10%.
+4. **I will apply conditions (a) and (b) of the selection rule to each step in complexity.** I will mark the outcomes as provisional. Condition (c) will be applied to the final shortlist in step 14.
+5. **I will read small advantages of set E with its possible optimism in mind.** An advantage of set E over set A of up to about `{python} K["opt"]` in average precision can be an effect of the selection (@sec-optimism). In a tie, the rule already keeps set E. The test split will answer the question if the engineered features help.
+6. **I will keep the test split sealed.** I will open it one time, in Phase 13, after the model, the calibration and the threshold are locked.
+
+# Limitations {#sec-limitations}
+
+```{python}
+#| label: tbl-limitations
+#| tbl-cap: "Limitations of the experimental set-up and how they are handled."
+md_table(pd.DataFrame([
+    ("Optimism of the feature selection", f"The optimism has an upper limit (about {K['opt']} in average precision) if the selection does not harm a model. It is not measured by a selection that is repeated in each fold.",
+     "The limit is reported. The rule, not the score, decides ties in favour of set E. The test split gives the unbiased value."),
+    ("Additional partitions", "They contain the same patients as the saved folds.", "They test only if a decision depends on the grouping. The test split measures the performance on new patients."),
+    ("Thresholds of the rule", f"Four of five folds and one standard error are conventions. With five folds, one standard error agrees with a one-sided p-value of about {K['p_one_se']}.",
+     "The rule is asymmetric on purpose and is combined with a confirmation on other partitions. It was fixed before tuning."),
+    ("Precision of the test split", f"A single average precision on the test split is expected to have a standard deviation of about {K['test_sd']}.",
+     "I will report intervals from a patient bootstrap. I will compare the two feature sets on the test split with a paired bootstrap."),
+    ("Measuring instruments", "I measured the effect of the selection, the effect of the class weights and the noise with two models at fixed settings.", "I will compare the class weights again for the tuned candidate in step 13."),
+    ("Repeated encounters", "Encounters of the same patient are not independent.", "All splits and folds are by patient. The intervals will come from a resampling of patients."),
+    ("Validity", "The data have no dates and no hospital identifiers. They are from 1999–2008.", "Temporal validation and hospital-level validation are not possible. The test split measures the performance only on unseen patients of the same data set."),
+], columns=["Area", "Observation", "Consequence or handling"]), widths=[2.2, 5.4, 5])
+```
+
+# Reproducibility {#sec-reproducibility}
+
+The document computes @tbl-env when it is rendered. The SHA-256 fingerprints identify the data, the saved splits and partitions, and the result tables of the notebook that were used.
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the files that this render used."
+md_table(env_table([ROOT / "Data_raw" / "diabetic_data.csv", PROC / "splits.csv", PROC / "model_extra_folds.csv", PROC / "feature_sets.json",
+                    TABLE_DIR / "mod09_fold_scores.csv", TABLE_DIR / "mod09_revision_log.csv"]), widths=[5, 5])
+```
+
+The saved split and folds were made with the seeds 42 and 43. The additional partitions use the seeds `{python} K["seed_a"]` and `{python} K["seed_b"]`. The models use the seed 42. `requirements.lock.txt` gives the package versions. These commands reproduce the phase:
+
+```powershell
+python run_model.py 09                     # self-test of src/modeling.py, then the notebook (about six minutes)
+python render_report.py 03_task1_09_experiment_setup_report    # renders this report
+```
+
+The notebook contains the complete analysis with all tables and figures. This report is the short version.
+
+# References {.unnumbered}

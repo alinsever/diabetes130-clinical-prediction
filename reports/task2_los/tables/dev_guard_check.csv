@@ -1,0 +1,40 @@
+forbidden_column,reason,refused
+encounter_id,identifier,True
+patient_nbr,identifier,True
+time_in_hospital,the outcome,True
+readmitted,known after discharge,True
+discharge_disposition_id,known at discharge,True
+num_lab_procedures,accumulates during the stay,True
+num_procedures,accumulates during the stay,True
+num_medications,accumulates during the stay,True
+number_diagnoses,entered during the stay,True
+max_glu_serum,measured during the stay,True
+A1Cresult,measured during the stay,True
+change,decided during the stay,True
+diabetesMed,decided during the stay,True
+diag_1,coded at discharge,True
+diag_2,coded at discharge,True
+diag_3,coded at discharge,True
+metformin,the 23 drug columns describe the treatment during the stay,True
+repaglinide,the 23 drug columns describe the treatment during the stay,True
+nateglinide,the 23 drug columns describe the treatment during the stay,True
+chlorpropamide,the 23 drug columns describe the treatment during the stay,True
+glimepiride,the 23 drug columns describe the treatment during the stay,True
+acetohexamide,the 23 drug columns describe the treatment during the stay,True
+glipizide,the 23 drug columns describe the treatment during the stay,True
+glyburide,the 23 drug columns describe the treatment during the stay,True
+tolbutamide,the 23 drug columns describe the treatment during the stay,True
+pioglitazone,the 23 drug columns describe the treatment during the stay,True
+rosiglitazone,the 23 drug columns describe the treatment during the stay,True
+acarbose,the 23 drug columns describe the treatment during the stay,True
+miglitol,the 23 drug columns describe the treatment during the stay,True
+troglitazone,the 23 drug columns describe the treatment during the stay,True
+tolazamide,the 23 drug columns describe the treatment during the stay,True
+examide,the 23 drug columns describe the treatment during the stay,True
+citoglipton,the 23 drug columns describe the treatment during the stay,True
+insulin,the 23 drug columns describe the treatment during the stay,True
+glyburide-metformin,the 23 drug columns describe the treatment during the stay,True
+glipizide-metformin,the 23 drug columns describe the treatment during the stay,True
+glimepiride-pioglitazone,the 23 drug columns describe the treatment during the stay,True
+metformin-rosiglitazone,the 23 drug columns describe the treatment during the stay,True
+metformin-pioglitazone,the 23 drug columns describe the treatment during the stay,True

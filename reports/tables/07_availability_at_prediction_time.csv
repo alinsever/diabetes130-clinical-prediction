@@ -1,0 +1,51 @@
+column,known_at
+age,At admission
+gender,At admission
+race,At admission
+weight,At admission
+admission_type_id,At admission
+admission_source_id,At admission
+payer_code,At admission
+medical_specialty,At admission
+number_outpatient,At admission
+number_emergency,At admission
+number_inpatient,At admission
+time_in_hospital,During the stay
+num_lab_procedures,During the stay
+num_procedures,During the stay
+num_medications,During the stay
+number_diagnoses,During the stay
+max_glu_serum,During the stay
+A1Cresult,During the stay
+metformin,During the stay
+repaglinide,During the stay
+nateglinide,During the stay
+chlorpropamide,During the stay
+glimepiride,During the stay
+acetohexamide,During the stay
+glipizide,During the stay
+glyburide,During the stay
+tolbutamide,During the stay
+pioglitazone,During the stay
+rosiglitazone,During the stay
+acarbose,During the stay
+miglitol,During the stay
+troglitazone,During the stay
+tolazamide,During the stay
+examide,During the stay
+citoglipton,During the stay
+insulin,During the stay
+glyburide-metformin,During the stay
+glipizide-metformin,During the stay
+glimepiride-pioglitazone,During the stay
+metformin-rosiglitazone,During the stay
+metformin-pioglitazone,During the stay
+discharge_disposition_id,At discharge
+diag_1,At discharge
+diag_2,At discharge
+diag_3,At discharge
+change,At discharge
+diabetesMed,At discharge
+readmitted,Outcome
+encounter_id,Identifier
+patient_nbr,Identifier

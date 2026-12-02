@@ -1,0 +1,14 @@
+variables,evidence,action
+num_medications ~ time_in_hospital,Spearman = 0.47,Moderate overlap; keep both unless a linear model shows instability (see VIF in Phase 6)
+num_medications ~ num_procedures,Spearman = 0.35,Moderate overlap; keep both unless a linear model shows instability (see VIF in Phase 6)
+num_lab_procedures ~ time_in_hospital,Spearman = 0.34,Moderate overlap; keep both unless a linear model shows instability (see VIF in Phase 6)
+change ~ insulin,Cramér's V = 0.64,Strongly overlapping categories
+diabetesMed ~ insulin,Cramér's V = 0.59,Strongly overlapping categories
+diabetesMed ~ change,Cramér's V = 0.51,Strongly overlapping categories
+admission_source_id ~ admission_type_id,Cramér's V = 0.41,Related; check before including both
+max_glu_serum ~ admission_source_id,Cramér's V = 0.36,Related; check before including both
+diabetesMed,equals 'any drug column is not No' in 100.0% of rows,Fully derivable from the 23 drug columns - keep ONE representation
+change,"matches 'any dose Up/Down' in 81.0% of rows (19,308 'Ch' rows have no Up/Down)",Largely derivable from the drug columns; 'Ch' also covers other changes
+15 constant / near-constant drug columns,one value in >= 99% of rows,Drop or pool into 'other drug'
+discharge_disposition_id ~ discharge_group; diag_k ~ diag_k_group,derived columns,"Use either the detailed or the grouped version, not both"
+admission codes 5 / 6 / 8 (and 9 / 15 / 17 / 20 / 21 for source),all mean 'unknown',Merge into a single 'Unknown' level

@@ -1,0 +1,255 @@
+---
+title: "Task 1: Readmission within 30 Days — Four Additions"
+subtitle: "Methods for missing values, methods for the class imbalance, the payer as a subgroup, and the cost of each hazard. Reference workflow on the Diabetes 130-US Hospitals data, task 1 of 3. Method, results and interpretation are in separate parts."
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: chawla2002
+    type: article-journal
+    author:
+      - {family: Chawla, given: Nitesh V.}
+      - {family: Bowyer, given: Kevin W.}
+      - {family: Hall, given: Lawrence O.}
+      - {family: Kegelmeyer, given: W. Philip}
+    issued: {year: 2002}
+    title: "SMOTE: synthetic minority over-sampling technique"
+    container-title: Journal of Artificial Intelligence Research
+    volume: 16
+    page: 321-357
+    DOI: 10.1613/jair.953
+  - id: lemaitre2017
+    type: article-journal
+    author:
+      - {family: Lemaître, given: Guillaume}
+      - {family: Nogueira, given: Fernando}
+      - {family: Aridas, given: Christos K.}
+    issued: {year: 2017}
+    title: "Imbalanced-learn: a Python toolbox to tackle the curse of imbalanced datasets in machine learning"
+    container-title: Journal of Machine Learning Research
+    volume: 18
+    issue: 17
+    page: 1-5
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: read the lock of task 1 and the tables that notebooks 15 to 19 saved"
+import sys
+from pathlib import Path
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+import numpy as np
+import pandas as pd
+
+import modeling as M
+import tasks as T
+from report_helpers import Shown, ci, env_table, md_table, revision_table, table, terms
+
+# This document fits no model. Every number comes from a table of notebooks/03_task1_readmission/mod_15 ... mod_19.
+LOCK = M.load_locked_spec()                       # the lock of task 1 must be unchanged
+SHOWN = Shown()
+m15, s16 = table("mod15_methods_summary"), table("mod16_summary")
+none = s16[s16["method"] == "none"].set_index("model")
+K = {"ap_lgbm": f"{none.loc['LightGBM', 'ap']:.4f}", "ap_lr": f"{none.loc['Logistic regression', 'ap']:.4f}", "thr": f"{LOCK['threshold']['value']:.4f}"}
+```
+
+# A. Method {#sec-method}
+
+Task 1 predicts, at discharge, a readmission within 30 days. Its model is locked and was evaluated on the test split one time (Phases 9 to 14). The four additions of this report do not change that model. They answer four questions that the earlier phases left open.
+
+1. **Missing values.** Task 1 keeps a missing value as a level of its own. Four other methods are compared: the most frequent level; the most frequent level with a missing indicator; the level predicted from the other inputs; and the removal of the columns with 30% or more missing. The column `weight` (97% missing) is compared apart: kept, removed, or replaced by an indicator.
+2. **Class imbalance.** 11.4% of the encounters are readmitted within 30 days. Phase 11 tried class weights only. Now six methods are compared: no correction; balanced class weights; random undersampling to 1 : 1 and to 1 : 3; random oversampling; SMOTE-NC, the variant of SMOTE for numeric and categorical columns [@chawla2002; @lemaitre2017]; and a moved decision threshold. A resampler changes the training part of a fold only.
+3. **Payer.** The payer is added to the subgroups of Phase 14, from the saved test predictions.
+4. **Hazards.** The locked model is run on the folds with one known error of this data set made on purpose: folds by encounter; two columns computed from all encounters of the patient; the encounters that end in death or hospice kept.
+
+**Common rules.** Additions 1, 2 and 4 use the five saved folds of the training split and the two locked candidates on the 47 original columns: logistic regression and LightGBM (the final model). A method counts as better than the reference only under the selection rule of Phase 9: better in at least 4 of 5 folds, and a mean gain in average precision above one standard error. The payer analysis was not listed in the lock; it is a description added afterwards.
+
+# B. Results {#sec-results}
+
+This part gives numbers only. Their reading is in @sec-interpretation. Without any change, the cross-validated average precision is `{python} K["ap_lgbm"]` for LightGBM and `{python} K["ap_lr"]` for the logistic regression.
+
+## Methods for missing values
+
+```{python}
+#| label: tbl-missing
+#| tbl-cap: "Methods for missing values on the five folds. Gain = change of the average precision against 'a level of its own'."
+def method_table(t, ref):
+    rows = []
+    for r in t.itertuples():
+        first = r.method == ref
+        rows.append({"Method": r.description, "Model": r.model, "Average precision": f"{r.ap:.4f}", "Gain ± SE": "reference" if first else f"{r.gain_ap:+.4f} ± {r.se_ap:.4f}",
+                     "Folds better": "" if first else f"{int(r.folds_better)} of 5", "By the rule": "" if first else ("better" if r.better_by_rule else "worse" if r.worse_by_rule else "no difference"),
+                     "ROC-AUC": f"{r.roc_auc:.4f}"})
+    return pd.DataFrame(rows)
+
+SHOWN.add("@tbl-missing", "mod15_methods_summary")
+md_table(method_table(m15, "own_level"), widths=[7, 4, 3, 4, 2, 3, 2])
+```
+
+![Change of the average precision against 'a level of its own' (five folds, ± one standard error).](figures/mod15_methods_gain.png){#fig-missing width=92%}
+
+```{python}
+#| label: tbl-accuracy
+#| tbl-cap: "Method 4: how often the imputation model gives the recorded level (one fold; the model is fitted on the other four)."
+t = table("mod15_imputation_accuracy")
+SHOWN.add("@tbl-accuracy", "mod15_imputation_accuracy")
+md_table(pd.DataFrame({"Column": [f"`{c}`" for c in t["column"]], "Levels": t["levels"], "Recorded values tested": [f"{int(v):,}" for v in t["recorded_rows_tested"]],
+                       "Imputation model": [f"{v:.1%}" for v in t["accuracy_of_the_model"]], "Most frequent level": [f"{v:.1%}" for v in t["accuracy_of_the_most_frequent_level"]]}), widths=[5, 2, 3, 3, 3])
+```
+
+```{python}
+#| label: tbl-weight
+#| tbl-cap: "The column `weight`: kept, removed, or replaced by an indicator."
+SHOWN.add("@tbl-weight", "mod15_weight_summary")
+md_table(method_table(table("mod15_weight_summary"), "kept"), widths=[7, 4, 3, 4, 2, 3, 2])
+```
+
+## Methods for the class imbalance
+
+```{python}
+#| label: tbl-parts
+#| tbl-cap: "What each method does to the data: mean size and readmission rate of the training part of a fold, and the readmission rate of the validation part."
+t = table("mod16_training_parts")
+SHOWN.add("@tbl-parts", "mod16_training_parts")
+md_table(pd.DataFrame({"Method": t["description"], "Training rows": [f"{v:,.0f}" for v in t["training_rows"]], "Readmitted, training part": [f"{v:.1%}" for v in t["training_positive_rate"]],
+                       "Readmitted, validation part": [f"{v:.1%}" for v in t["validation_positive_rate"]]}), widths=[7, 3, 3, 3])
+```
+
+```{python}
+#| label: tbl-imbalance
+#| tbl-cap: "Ranking and calibration on the five folds. Gain = change of the average precision against 'no correction'. Observed / expected = readmission rate divided by the mean predicted probability; 1 is correct."
+rows = []
+for r in s16.itertuples():
+    ref = r.method in ("none", "threshold")
+    rows.append({"Method": r.description, "Model": r.model, "Average precision": f"{r.ap:.4f}", "Gain ± SE": ("reference" if r.method == "none" else "as method 1") if ref else f"{r.gain_ap:+.4f} ± {r.se_ap:.4f}",
+                 "By the rule": "" if ref else ("better" if r.better_by_rule else "worse" if r.worse_by_rule else "no difference"), "ROC-AUC": f"{r.roc_auc:.4f}",
+                 "Brier score": f"{r.brier:.4f}", "Observed / expected": f"{r.oe:.2f}"})
+SHOWN.add("@tbl-imbalance", "mod16_summary")
+md_table(pd.DataFrame(rows), widths=[8, 4, 3, 4, 3, 2, 2, 3])
+```
+
+![Average precision of each method (mean of five folds ± standard deviation). The dashed line is the uncorrected model.](figures/mod16_average_precision.png){#fig-imbalance width=92%}
+
+```{python}
+#| label: tbl-operating
+#| tbl-cap: "Decisions on the five folds. Left: every encounter with a predicted probability of 0.5 or more is flagged (method 6: the readmission rate of the training part or more). Right: the 10% highest scores of each fold are flagged."
+rows = []
+for r in s16.itertuples():
+    rows.append({"Method": r.description, "Model": r.model, "Flagged": f"{r.flag_rate:.1%}", "Recall": f"{r.recall:.3f}", "Precision": "" if pd.isna(r.precision) else f"{r.precision:.3f}", "F1": f"{r.f1:.3f}",
+                 "Recall, top 10%": f"{r.recall_top10_cut:.3f}", "Precision, top 10%": f"{r.precision_top10:.3f}", "F1, top 10%": f"{r.f1_top10:.3f}"})
+md_table(pd.DataFrame(rows), widths=[8, 4, 2, 2, 2, 2, 3, 3, 2])
+```
+
+```{python}
+#| label: tbl-leak
+#| tbl-cap: "The wrong order on purpose: the minority class is oversampled before the data are split."
+t = table("mod16_oversampling_before_split")
+extra = table("mod16_extra_partitions")
+SHOWN.add("@tbl-leak", "mod16_oversampling_before_split")
+SHOWN.add("@tbl-imbalance", "mod16_extra_partitions")
+K["extra"] = "No method passed the rule on the saved folds, so no run on the extra partitions was made." if len(extra) == 0 else f"{extra['method'].nunique()} method(s) passed the rule on the saved folds and were run on the two extra partitions (gain in average precision {extra['gain_ap'].min():+.4f} to {extra['gain_ap'].max():+.4f})."
+md_table(pd.DataFrame({"Run": t["run"], "Model": t["model"], "Readmitted, validation part": [f"{v:.1%}" for v in t["validation_positive_rate"]], "Average precision": [f"{v:.3f}" for v in t["ap"]],
+                       "ROC-AUC": [f"{v:.3f}" for v in t["roc_auc"]], "Average precision minus correct": [f"{v:+.3f}" for v in t["ap_minus_correct"]],
+                       "ROC-AUC minus correct": [f"{v:+.3f}" for v in t["roc_auc_minus_correct"]]}), widths=[7, 4, 3, 2, 2, 3, 3])
+```
+
+`{python} K["extra"]`
+
+## The payer as a subgroup
+
+```{python}
+#| label: tbl-payer
+#| tbl-cap: "Results of the locked model by payer on the test split, with 95% intervals (bootstrap over patients). Flag rate, recall and precision at the locked threshold. Groups with fewer than 300 encounters or 20 readmissions are not evaluated."
+sub, sizes, age = table("mod17_payer_subgroups").set_index(["group", "metric"]), table("mod17_payer_sizes"), table("mod17_payer_age").set_index("group")
+overall = table("mod13_headline").query("item == 'final' and metric == 'roc_auc'")["estimate"].iloc[0]
+rows = []
+for r in sizes[sizes["evaluated"]].itertuples():
+    g = sub.loc[r.group]
+    rows.append({"Payer": r.group, "Encounters": f"{r.n:,}", "Aged 60 or more": f"{age.loc[r.group, 'share_aged_60_or_more']:.0%}", "Readmitted": f"{g.loc['rate', 'estimate']:.1%}",
+                 "ROC-AUC": ci(*g.loc["roc_auc", ["estimate", "lo", "hi"]], 3), "Observed / expected": ci(*g.loc["observed_over_expected", ["estimate", "lo", "hi"]], 2),
+                 "Recall": f"{g.loc['recall', 'estimate']:.2f}", "Precision": f"{g.loc['precision', 'estimate']:.2f}"})
+rows.append({"Payer": "all test encounters", "Encounters": f"{int(age.loc['all test encounters', 'n']):,}", "Aged 60 or more": f"{age.loc['all test encounters', 'share_aged_60_or_more']:.0%}",
+             "Readmitted": "", "ROC-AUC": f"{overall:.3f}", "Observed / expected": "", "Recall": "", "Precision": ""})
+small = sizes[~sizes["evaluated"]]
+K["small"] = ", ".join(f"{r.group} ({r.n})" for r in small.itertuples())
+SHOWN.add("@tbl-payer", "mod17_payer_subgroups", "mod17_payer_sizes", "mod17_payer_age", "mod13_headline")
+md_table(pd.DataFrame(rows), widths=[4, 2, 2, 2, 5, 5, 2, 2])
+```
+
+Payer codes that are too small to evaluate: `{python} K["small"]`.
+
+![ROC-AUC of the locked model by payer on the test split (95% interval).](figures/mod17_payer_roc_auc.png){#fig-payer width=70%}
+
+## The cost of each hazard
+
+```{python}
+#| label: tbl-hazard
+#| tbl-cap: "The locked model on the five folds with one error made on purpose. Change = difference to the correct run; a positive value looks like a better model."
+t = table("mod18_hazard_cost")
+SHOWN.add("@tbl-hazard", "mod18_hazard_cost")
+md_table(pd.DataFrame({"Run": t["id"].str.replace("_", " "), "What is done": t["what"], "Encounters": [f"{int(v):,}" for v in t["encounters"]], "Average precision": [f"{v:.4f}" for v in t["ap"]],
+                       "ROC-AUC": [f"{v:.4f}" for v in t["roc_auc"]], "Change of the ROC-AUC": ["" if k == "reference" else f"{v:+.4f}" for k, v in zip(t["kind"], t["change_roc_auc"])],
+                       "Apparent gain / real gain": ["" if k == "reference" else f"{v:.1f}" for k, v in zip(t["kind"], t["apparent_gain_as_multiple_of_the_real_gain"])]}), widths=[4, 9, 2, 2, 2, 3, 3])
+```
+
+The fourth hazard of the task profile, oversampling before the split, is in @tbl-leak.
+
+# C. Interpretation {#sec-interpretation}
+
+Each claim starts with its message in plain words, in bold. The numbers that support the message follow. At its end, each claim names its kind and the result of @sec-results that it rests on. A *prediction* claim is about how well a model predicts. An *association* is not a cause. A *limitation* says what the results do not show. @tbl-terms gives the meaning of the words.
+
+```{python}
+#| label: tbl-terms
+#| tbl-cap: "The words of this part."
+terms("stay", "folds", "test", "interval", "clearly", "ap", "roc_auc", "oe", "brier", "threshold", "recall", "imbalance", "own_level", "leak")
+```
+
+```{python}
+#| label: claims
+#| code-summary: "The claims that notebook 19 saved; each basis must be a result shown in part B"
+SHOWN.claims(table("mod19_claims"))
+```
+
+# Revision and reproducibility {.unnumbered}
+
+```{python}
+#| label: revision
+#| code-summary: "Revision log"
+log = revision_table("15")
+K["n_rev"], K["n_fix"] = len(log), int((log["status"] == "Fixed").sum())
+```
+
+I revised the five notebooks before I wrote this report: `{python} K["n_rev"]` points, of which `{python} K["n_fix"]` led to a correction. The log is `reports/tables/mod15_revision_log.csv`.
+
+The notebooks are run with `python run_model.py 15 16 17 18 19`, and this report with `python render_report.py 03_task1_15-19_additions_report`.
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Versions and SHA-256 fingerprints (first 20 characters)."
+md_table(env_table([M.LOCK_FILE, ROOT / "data" / "processed" / "model_test_predictions.csv.gz", ROOT / "data" / "processed" / "splits.csv"],
+                   packages=("numpy", "pandas", "scikit-learn", "lightgbm", "imbalanced-learn")), widths=[5, 4])
+```
+
+# References {.unnumbered}

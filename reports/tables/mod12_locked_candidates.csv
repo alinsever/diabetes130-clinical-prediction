@@ -1,0 +1,7 @@
+key,name,role,family,feature set,inputs,main settings
+dummy,Dummy model,comparator,dummy,E,80,-
+lgbm_A,"LightGBM, set A",FINAL MODEL,lightgbm,A,47,"num_leaves=127, min_child_samples=5, colsample_bytree=0.7, reg_lambda=1, n_estimators=150, learning_rate=0.03"
+lgbm_E,"LightGBM, set E",counterpart on the other feature set,lightgbm,E,80,"num_leaves=31, min_child_samples=20, colsample_bytree=1, reg_lambda=0, n_estimators=200, learning_rate=0.03"
+lr_A,"Logistic regression, set A",comparator,logreg,A,47,C=0.01
+lr_E,"Logistic regression, set E",comparator,logreg,E,80,C=0.01
+minimal_lr,Minimal model,comparator,logreg,three inputs,3,C=1

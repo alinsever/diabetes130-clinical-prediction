@@ -1,0 +1,5 @@
+feature_set,input_features,categorical_inputs,output_columns,one_hot_columns
+A raw baseline,47,39,202,194
+B_cleaned,44,20,134,110
+C_engineered,101,20,191,110
+D_interactions,113,20,203,110

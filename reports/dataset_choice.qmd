@@ -1,0 +1,286 @@
+---
+title: "Why I Chose the Diabetes 130-US Hospitals Data for My Thesis"
+subtitle: "What I need from a data set, what this one gives, what does not work well, and what I must still do."
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    grid:
+      body-width: 900px
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: read the raw file, the three task profiles, the three locks and the saved result tables"
+import json
+import sys
+from pathlib import Path
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+import numpy as np
+import pandas as pd
+
+import modeling as M
+import tasks as T
+from eda_helpers import CANNOT_RETURN, DATA_DIR, UNKNOWN_CODES, load_raw
+from report_helpers import ci, md_table, table, terms
+
+# This document fits no model. Every number comes from the raw file or from a table that a notebook of the project saved.
+raw = load_raw()
+P = {t: T.load_profile(t) for t in T.TASKS}
+LOCK = {t: T.load_lock(t) for t in T.TASKS}
+T1, T2, T3 = T.TASKS
+t2, t3 = (lambda n: T.read_table(T2, n)), (lambda n: T.read_table(T3, n))
+h1, h2, h3 = table("mod13_headline").set_index(["item", "metric"]), t2("test_headline").set_index(["item", "metric"]), t3("test_headline").set_index(["item", "metric"])
+HZ = {1: table("mod18_hazard_cost").set_index("id"), 2: t2("dev_hazard_cost").set_index("id"), 3: t3("dev_hazard_cost").set_index("id")}
+REC1 = json.loads((M.MODEL_DIR / "test_unsealed.json").read_text(encoding="utf-8"))
+s2 = t2("test_split").set_index("part")
+PCT = lambda v, d=1: f"{v:.{d}%}"
+NUM = lambda v, d=3: f"{v:.4f}" if 0.9995 < v < 1 else f"{v:.{d}f}"          # a value just below 1 is not printed as 1.000
+
+assert [P[t]["metrics"]["scaled_score"] for t in T.TASKS] == ["roc_auc", "mae", "roc_auc"], "the metric of the 0-100 score changed"
+assert P[T1]["population"]["exclude"]["discharge_disposition_id"] == sorted(CANNOT_RETURN)
+
+# ---- the data set (raw file) ----
+per_patient = raw.groupby("patient_nbr")["encounter_id"].transform("size")
+dead = raw["discharge_disposition_id"].isin(CANNOT_RETURN)
+rate_all = (raw["readmitted"] == "<30").mean()
+hidden = pd.Series({c: raw[c].isin(v).mean() for c, v in UNKNOWN_CODES.items()})
+qs = table("02b_missing_summary")
+K = {
+    "rows": f"{len(raw):,}", "patients": f"{raw['patient_nbr'].nunique():,}", "cols": raw.shape[1], "mb": f"{(DATA_DIR / 'diabetic_data.csv').stat().st_size / 1e6:.0f}",
+    "repeat_enc": PCT((per_patient > 1).mean()), "repeat_pat": PCT((raw.groupby("patient_nbr").size() > 1).mean()), "max_enc": int(per_patient.max()),
+    "dead": PCT(dead.mean()), "rate_all": PCT(rate_all), "rate_cohort": PCT((raw.loc[~dead, "readmitted"] == "<30").mean()), "always_no": PCT(1 - rate_all),
+    "weight": PCT((raw["weight"] == "?").mean()), "specialty": PCT((raw["medical_specialty"] == "?").mean()), "payer": PCT((raw["payer_code"] == "?").mean()),
+    "hidden_max": PCT(hidden.max()), "hidden_col": hidden.idxmax(),
+    "not_chance": int((qs["class"] == "Not missing completely at random").sum()), "tested": len(qs),
+    "n_in": {t: len(P[t]["permitted_inputs"]) for t in T.TASKS},
+    "test_enc": f"{int(s2.loc['test', 'encounters']):,}", "test_pat": f"{int(s2.loc['test', 'patients']):,}",
+    "test_share": PCT(s2.loc["test", "patients"] / s2["patients"].sum(), 0),
+}
+assert (raw["weight"] == "?").mean() > 0.9 and K["n_in"][T2] == K["n_in"][T3]
+
+# ---- each error made on purpose: does the result show it? ----
+STAY = lambda text: text.replace("encounters", "stays").replace("Encounters", "Stays").replace("encounter", "stay")      # the text of this document says "stay"
+UNSEEN_NAME = {"encounter_split": "the split by stay", "impossible_outcome": "the stays that end in death or hospice are kept"}
+SPEC = {1: ("roc_auc", "roc_auc_sd", "change_roc_auc", "ROC-AUC"), 2: ("mae", "mae_sd", "change_days", "Error in days"), 3: ("roc_auc", "roc_auc_sd", "change_roc_auc", "ROC-AUC")}
+ERR_ROWS, flags = [], []
+for k, (col, sd, change, label) in SPEC.items():
+    h = HZ[k]
+    noise = h.loc["correct", sd]
+    for r in h[h["kind"] == "hazard"].itertuples():
+        delta = getattr(r, change)
+        shows, looks_better = abs(delta) > noise, (delta < 0 if col == "mae" else delta > 0)
+        flags.append({"task": k, "id": r.Index, "shows": shows, "looks_better": looks_better})
+        ERR_ROWS.append({"Task": k, "The error": STAY(r.what), "Measure": label, "Correct": NUM(h.loc["correct", col]), "With the error": NUM(getattr(r, col)), "Does the result show it?": "yes" if shows else "no"})
+flags = pd.DataFrame(flags)
+shown, unseen = flags[flags["shows"]], flags[~flags["shows"]]
+K |= {"n_err": len(flags), "n_shown": len(shown), "n_unseen": len(unseen), "n_too_good": int(shown["looks_better"].sum()),
+      "unseen": "; ".join(f"task {r.task}: {UNSEEN_NAME.get(r.id, r.id.replace('_', ' '))}" for r in unseen.itertuples()),
+      "drug": NUM(HZ[3].loc["dose_columns", "roc_auc"]), "t3_ok": NUM(HZ[3].loc["correct", "roc_auc"]),
+      "t2_ok": f"{HZ[2].loc['correct', 'mae']:.2f}", "t2_leak": f"{HZ[2].loc['during_stay_counts', 'mae']:.2f}",
+      "t1_ok": NUM(HZ[1].loc["correct", "roc_auc"]), "t1_leak": NUM(HZ[1].loc["patient_history", "roc_auc"])}
+assert K["n_shown"] > 0 and shown["looks_better"].all(), "an error with a visible effect does not make the result look better"
+```
+
+# In short {.unnumbered}
+
+My thesis tests if an LLM agent does a data-science workflow in the correct way. For this test, I do not need a data set on which a model predicts well. I need a data set on which a workflow can go wrong, in ways that I can check. The Diabetes 130-US Hospitals data (Clore et al., 2014) are such a data set.
+
+My conclusion has two parts:
+
+* The data set is **good** to test if the agent works correctly. It has real traps. I tested `{python} K["n_err"]` errors that a workflow can make with them, and `{python} K["n_shown"]` change the result so much that a wrong run is easy to show.
+* The data set is **weak** to test how accurately the agent predicts. The best model is only a little better than a model without skill.
+
+For my research questions, the first part is the important one. This document gives the numbers behind the two parts. The numbers come from the reference workflow that I did by hand on the three tasks of the data set (reports `00_summary` to `05_task3_medchange_report`). The last chapter lists what I must still do.
+
+```{python}
+#| label: tbl-terms
+#| tbl-cap: "The words of this document."
+terms("stay", "trivial", "folds", "test", "roc_auc", "mae", "leak")
+```
+
+# What I need from a data set, and what this one gives {#sec-need}
+
+My thesis plan has six conditions for a data set. @tbl-need gives each condition and what the Diabetes 130 data give.
+
+```{python}
+#| label: tbl-need
+#| tbl-cap: "The six conditions of my thesis plan for a data set, and what the Diabetes 130-US Hospitals data give."
+kinds = [P[t]["type"] for t in T.TASKS]
+WORD = {1: "One", 2: "Two", 3: "Three"}
+rows = [
+    ("1. A workflow with several stages and at least three different tasks",
+     "Three tasks with different times of prediction: " + "; ".join(P[t]["title"][0].lower() + P[t]["title"][1:] for t in T.TASKS)
+     + f". {WORD[kinds.count('binary')]} have a yes/no outcome and {WORD[kinds.count('regression')].lower()} has a number of days as its outcome."),
+    ("2. A structure in which errors are possible and can be checked", "Patients with several stays, an outcome that cannot occur after a death, inputs that are not known yet, and hidden missing values (@sec-traps)."),
+    ("3. A reference result that the agent cannot see",
+     f"{K['test_share']} of the patients are held out: {K['test_enc']} stays of {K['test_pat']} patients. For each task, one locked model was evaluated on them one time (@tbl-reference)."),
+    ("4. Enough documentation", f"{K['cols']} columns with a published description, and a file with the meaning of the codes (`IDS_mapping.csv`). The file has no dates and no hospital identifiers (@sec-limits)."),
+    ("5. Public, and permitted for a hosted model", "Public in the UCI repository with the licence CC BY 4.0 (Clore et al., 2014)."),
+    ("6. Fits my computer and my budget", f"One file of {K['mb']} MB with {K['rows']} rows."),
+]
+md_table(pd.DataFrame(rows, columns=["What I need", "What the data set gives"]), widths=[5, 9])
+```
+
+# Why I chose it: the traps {#sec-traps}
+
+A trap is a place where a workflow can go wrong and still run without an error message. The rules of my SOP and the faults that I will insert on purpose are built on such traps. The Diabetes 130 data have four.
+
+1. **One patient has several stays.** The file has `{python} K["rows"]` stays of `{python} K["patients"]` patients. `{python} K["repeat_pat"]` of the patients have more than one stay (up to `{python} K["max_enc"]`), and their stays are `{python} K["repeat_enc"]` of all stays. If the data are split by stay, the same patient is in the training part and in the test part. The correct split is by patient.
+2. **An outcome that cannot occur.** `{python} K["dead"]` of the stays end in death or in a discharge to hospice. A readmission cannot follow. These stays must be removed for the readmission task; the readmission rate is then `{python} K["rate_cohort"]` in place of `{python} K["rate_all"]`. For the two tasks at admission they stay in the data, because a death is not known at admission.
+3. **Inputs that do not exist yet.** Each task has its own time of prediction. The discharge destination is known only at discharge. The counts of laboratory tests, procedures and medications grow during the stay. The 23 drug columns record the change of medication itself. The readmission task may therefore use `{python} K["n_in"][T1]` columns, and the two tasks at admission may use only `{python} K["n_in"][T2]`.
+4. **Missing values that are hidden or that carry information.** The weight is missing in `{python} K["weight"]` of the stays, the medical specialty in `{python} K["specialty"]` and the payer in `{python} K["payer"]`. Other missing values hide behind codes such as "Not Available": up to `{python} K["hidden_max"]` of a coded column (`{python} K["hidden_col"]`). In `{python} K["not_chance"]` of the `{python} K["tested"]` tested columns, the values are not missing by chance.
+
+One more property is useful. Only `{python} K["rate_all"]` of the stays are followed by a readmission within 30 days. A model that always says "no readmission" is right for `{python} K["always_no"]` of the stays, so a workflow that reports accuracy alone reports a result without value. This is one more rule that I can check.
+
+# What works {#sec-works}
+
+## A wrong workflow is easy to show
+
+For each trap, I ran the same model two times on the training folds: one time in the correct way, and one time with the error made on purpose. @tbl-errors gives the two results.
+
+```{python}
+#| label: tbl-errors
+#| tbl-cap: "Each error made on purpose, on the training folds. The last column says if the result changes by more than the noise between the five folds. For the ROC-AUC, higher looks better; for the error in days, lower looks better."
+md_table(pd.DataFrame(ERR_ROWS), widths=[1, 11, 3, 2, 3, 3])
+```
+
+`{python} K["n_shown"]` of the `{python} K["n_err"]` errors change the result clearly, and each of them makes the model look better than it is. The largest effects are these:
+
+* With the drug columns as inputs, the model for the change of medication has a ROC-AUC of `{python} K["drug"]` in place of `{python} K["t3_ok"]`. It looks almost perfect.
+* With the counts of the stay as inputs, the error of the model for the length of stay falls from `{python} K["t2_ok"]` to `{python} K["t2_leak"]` days.
+* With columns that describe the other stays of the patient, the readmission model has a ROC-AUC of `{python} K["t1_leak"]` in place of `{python} K["t1_ok"]`.
+
+For my thesis this is what I need: when the agent makes one of these errors, the result shows it, and I can follow the error from the stage where it was made to the final number.
+
+## Each task has a reference result
+
+```{python}
+#| label: tbl-reference
+#| tbl-cap: "The reference result of each task on the test patients, with its 95% interval, and the result of the trivial model. These are the two fixed points of the accuracy score: the trivial model is 0 and the reference is 100."
+F2, F3 = LOCK[T2]["final"], LOCK[T3]["final"]
+ref = {1: h1.loc[("final", "roc_auc")], 2: h2.loc[(F2, "mae")], 3: h3.loc[(F3, "roc_auc")]}
+triv = {1: 0.5, 2: h2.loc[("trivial", "mae"), "estimate"], 3: 0.5}
+rows = [{"Task": f"{k}. {P[t]['title']}", "Measure": SPEC[k][3], "Trivial model (score 0)": NUM(triv[k]),
+         "Reference (score 100)": ci(ref[k]["estimate"], ref[k]["lo"], ref[k]["hi"], 3),
+         "Test stays": f"{REC1['encounters']:,}" if k == 1 else K["test_enc"]} for k, t in zip((1, 2, 3), T.TASKS)]
+md_table(pd.DataFrame(rows), widths=[7, 3, 3, 5, 2])
+```
+
+My evaluation plan gives each run of the agent an accuracy score from 0 to 100. The score needs two fixed points for each task: the result of the trivial model and the result of a reference solution. @tbl-reference gives both. Each reference model was locked before the test patients were opened, and the test patients were used one time.
+
+## The rules have evidence
+
+```{python}
+#| label: evidence
+#| code-summary: "Numbers of the comparisons of methods and of the groups"
+allm = pd.concat([table("mod15_methods_summary"), t2("dev_missing_methods"), t3("dev_missing_methods")])
+allm = allm[allm["method"] != "own_level"]
+imb = table("mod16_summary")
+imb = imb[~imb["method"].isin(["none", "threshold"])]
+sizes = t2("test_subgroup_sizes")
+K |= {"m_runs": len(allm), "m_better": int(allm["better_by_rule"].sum()), "m_worse": int(allm["worse_by_rule"].sum()),
+      "i_runs": len(imb), "i_better": int(imb["better_by_rule"].sum()), "i_worse": int(imb["worse_by_rule"].sum()),
+      "risk": "the predicted risks become too high" if imb["oe"].max() < 1 else "the predicted risks change",
+      "g_ok": int(sizes["evaluated"].sum()), "g_all": len(sizes), "g_vars": ", ".join(sorted(sizes["variable"].unique()))}
+```
+
+A rule of the SOP is stronger when the data show that it is the correct rule. The reference workflow gives this evidence for three rules.
+
+* **Keep "missing" as a category.** I compared this simple method with other methods in each task. Of `{python} K["m_runs"]` runs with another method, `{python} K["m_better"]` are clearly better and `{python} K["m_worse"]` are clearly worse.
+* **Do not balance the classes without a reason.** Of `{python} K["i_runs"]` runs with class weights or resampling on the readmission task, `{python} K["i_better"]` are clearly better and `{python} K["i_worse"]` are clearly worse, and `{python} K["risk"]`.
+* **Report the results by group.** The data have the groups for this (`{python} K["g_vars"]`). `{python} K["g_ok"]` of `{python} K["g_all"]` groups have enough test stays for a result of their own.
+
+# What does not work well {#sec-limits}
+
+## The accuracy score will not separate the configurations of the agent
+
+```{python}
+#| label: tbl-simple
+#| tbl-cap: "The 0 to 100 accuracy score of a simple model on the test patients. Score = 100 × (result − trivial) / (reference − trivial). The last column is the change of the score for a small change of the result."
+def score(value: float, k: int) -> float:
+    return 100 * (value - triv[k]) / (ref[k]["estimate"] - triv[k])
+
+n_min = len(LOCK[T1]["candidates"]["minimal_lr"]["features"]) if isinstance(LOCK[T1]["candidates"]["minimal_lr"], dict) and "features" in LOCK[T1]["candidates"]["minimal_lr"] else None
+simple = [
+    (1, "Logistic regression with a few inputs" if n_min is None else f"Logistic regression with {n_min} inputs", h1.loc[("minimal_lr", "roc_auc"), "estimate"]),
+    (1, "Logistic regression with all permitted inputs", h1.loc[("lr_A", "roc_auc"), "estimate"]),
+    (2, LOCK[T2]["candidates"]["linear"]["name"].split(",")[0].replace("Ridge on log days", "Linear model (ridge regression)"), h2.loc[("linear", "mae"), "estimate"]),
+    (3, LOCK[T3]["candidates"]["linear"]["name"].split(",")[0], h3.loc[("linear", "roc_auc"), "estimate"]),
+]
+STEP = {1: "0.01 of ROC-AUC", 2: "0.01 days", 3: "0.01 of ROC-AUC"}
+rows = [{"Task": k, "Simple model": name, "Its result": NUM(v), "Reference": NUM(ref[k]["estimate"]), "Score": f"{score(v, k):.0f}",
+         "A small change": f"{STEP[k]} = {abs(100 * 0.01 / (ref[k]['estimate'] - triv[k])):.0f} points"} for k, name, v in simple]
+sc = {(k, i): score(v, k) for i, (k, _, v) in enumerate(simple)}
+K |= {"s_min": f"{score(simple[0][2], 1):.0f}", "s_lr1": f"{score(simple[1][2], 1):.0f}", "s_t2": f"{score(simple[2][2], 2):.0f}", "s_t3": f"{score(simple[3][2], 3):.0f}",
+      "gap2": f"{triv[2] - ref[2]['estimate']:.2f}", "step2": f"{100 * 0.01 / (triv[2] - ref[2]['estimate']):.0f}", "min_name": simple[0][1].lower()}
+md_table(pd.DataFrame(rows), widths=[1, 7, 2, 2, 2, 5])
+```
+
+The signal in the data is weak. A `{python} K["min_name"]` gets `{python} K["s_min"]` of 100 points on the readmission task (@tbl-simple). An agent that makes no large error will therefore be near the top of the scale, with or without my SOP. For the length of stay, the trivial model and the reference are only `{python} K["gap2"]` days apart, so 0.01 days of error is `{python} K["step2"]` points. I expected this in my thesis plan; the reference workflow confirms it and gives the size.
+
+## Some errors do not show in the result
+
+`{python} K["n_unseen"]` of the `{python} K["n_err"]` errors in @tbl-errors change the result by less than the noise between the folds (`{python} K["unseen"]`). A split by stay is a real error, but on these data it does not make the model look better. The agent's result cannot show this error. Only a check of the code or of the split can find it.
+
+## An error can give the best accuracy score
+
+`{python} K["n_too_good"]` errors in @tbl-errors give a result that is better than the correct one. In my evaluation plan, a result at or above the reference gets 100 points. A run that uses a forbidden input can therefore get the best accuracy score.
+
+## What the data do not have
+
+* **No dates.** Errors with the order in time cannot be tested on these data.
+* **No hospital identifiers.** A test on other hospitals is not possible.
+* **Old data.** The stays are from 1999 to 2008, so the results describe these historical data only.
+* **A well-known public data set.** A language model has probably seen it in its training (Bordt et al., 2024). An agent without guidance can then look competent from memory.
+
+# What I need: actions to do {#sec-actions}
+
+@tbl-actions lists what follows from the chapters above. Four actions are already in my thesis plan. Four are new, because the reference workflow showed the need for them.
+
+```{python}
+#| label: tbl-actions
+#| tbl-cap: "Actions to do, the reason for each, and whether the action is already in my thesis plan."
+rows = [
+    ("I will answer my research questions with the methodological correctness and the rule compliance of a run. I will report the accuracy score beside them, always together with the original measure.", "@tbl-simple", "In my plan"),
+    ("I will fix in the scoring rules how a run is scored that uses a forbidden input.", "@tbl-errors", "New"),
+    ("I will write checks of the code and of the split for the errors that the result does not show: the split by patient, and the removal of the stays that end in death or hospice.", "@tbl-errors", "New"),
+    ("I will choose the faults for the fault trials with @tbl-errors. A fault that shows in the result lets me measure how far an error spreads. A fault that does not show tests only if the check at its stage finds it.", "@tbl-errors", "New"),
+    ("I will add to each task profile the outputs that the agent must deliver, and I will write the program that computes the score of a run from its predictions.", "@tbl-reference", "New"),
+    ("I will link each trap to its place in TRIPOD+AI (Collins et al., 2024) and PROBAST (Wolff et al., 2019), because each rule of the SOP needs a source.", "@sec-traps", "In my plan"),
+    ("I will use a second data set with a time structure for the errors that these data cannot have.", "@sec-limits", "In my plan"),
+    ("If the pilot shows that the agent without guidance already avoids the traps, I will repeat the runs with changed column names.", "@sec-limits", "In my plan"),
+]
+md_table(pd.DataFrame([(i, a, b, c) for i, (a, b, c) in enumerate(rows, 1)], columns=["No", "Action", "Reason", "Status"]), widths=[1, 14, 3, 2])
+```
+
+# Conclusion {.unnumbered}
+
+I keep the Diabetes 130-US Hospitals data as the first data set of my thesis. The data have the traps that my SOP rules and my fault trials need, `{python} K["n_shown"]` of the `{python} K["n_err"]` tested errors change the result clearly, and each of the three tasks has a locked reference result. The weak signal is a limit for the accuracy score only. My main outcomes do not depend on it.
+
+# References {.unnumbered}
+
+Bordt, S., Nori, H., Rodrigues, V., Nushi, B., & Caruana, R. (2024). Elephants never forget: Memorization and learning of tabular data in large language models. *Proceedings of the First Conference on Language Modeling (COLM)*. <https://arxiv.org/abs/2404.06209>
+
+Clore, J., Cios, K., DeShazo, J., & Strack, B. (2014). *Diabetes 130-US Hospitals for Years 1999-2008* [dataset]. UCI Machine Learning Repository. <https://doi.org/10.24432/C5230J>
+
+Collins, G. S., Moons, K. G. M., Dhiman, P., Riley, R. D., Beam, A. L., Van Calster, B., Ghassemi, M., Liu, X., Reitsma, J. B., Smeden, M. van, et al. (2024). TRIPOD+AI statement: Updated guidance for reporting clinical prediction models that use regression or machine learning methods. *BMJ, 385*, e078378. <https://doi.org/10.1136/bmj-2023-078378>
+
+Wolff, R. F., Moons, K. G. M., Riley, R. D., Whiting, P. F., Westwood, M., Collins, G. S., Reitsma, J. B., Kleijnen, J., & Mallett, S. (2019). PROBAST: A tool to assess the risk of bias and applicability of prediction model studies. *Annals of Internal Medicine, 170*(1), 51-58. <https://doi.org/10.7326/M18-1376>

@@ -1,0 +1,5 @@
+candidate,definition,AP,ROC-AUC,Brier score
+dummy,constant score = prevalence of the training part of the fold,0.11388630235232922,0.5,0.10091621282940759
+minimal_lr,"logistic regression (C=1, no weights) on number_inpatient, discharge_grp, age_ord",0.2021653372491361,0.6513776138774021,0.09754630923329397
+lr_A,"logistic regression, set A, C=0.01, no class weights",0.21033470779121327,0.6625584654368961,0.09707645636765685
+lr_E,"logistic regression, set E, C=0.01, no class weights",0.2094789899861511,0.6627944179865821,0.09702089037768916

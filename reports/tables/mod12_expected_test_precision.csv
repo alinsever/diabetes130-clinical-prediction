@@ -1,0 +1,3 @@
+quantity,bootstrap sd on fold 4,expected sd on the test split,rough expectation of Phase 9
+AP of the final model,0.010787632101843959,0.00964869077590508,0.005603405048878737
+"AP difference, lgbm_A minus lgbm_E",0.004592176800285914,0.00410734195567072,

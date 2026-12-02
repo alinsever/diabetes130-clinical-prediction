@@ -1,0 +1,351 @@
+---
+title: "Task 2: Length of Stay, Predicted at Admission"
+subtitle: "Reference workflow on the Diabetes 130-US Hospitals data, task 2 of 3. Method, results and interpretation are in separate parts."
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: read the profile, the lock and the tables that the three notebooks of the task saved"
+import json
+import sys
+from pathlib import Path
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+import numpy as np
+import pandas as pd
+
+import tasks as T
+from report_helpers import Shown, ci, env_table, md_table, task_card, terms
+
+# This document fits no model. Every number comes from a table that notebook 01, 02 or 03 of the task saved.
+TASK = "task2_los"
+P, LOCK = T.load_profile(TASK), T.load_lock(TASK)
+REC = json.loads((T.task_dirs(TASK)["models"] / "test_unsealed.json").read_text(encoding="utf-8"))
+assert REC["lock_sha256"] == T.file_sha256(T.task_dirs(TASK)["lock"]), "the test part was opened under another lock"
+tab = lambda name: T.read_table(TASK, name)
+FINAL, NAME = LOCK["final"], LOCK["candidates"][LOCK["final"]]["name"]
+SHOWN = Shown()                       # the results of part B; part C may cite only these
+head = tab("test_headline").set_index(["item", "metric"])
+cv, chain, split = tab("dev_cv_summary").set_index("run"), tab("dev_selection_chain"), tab("test_split").set_index("part")
+stats, hazard, rng = tab("dev_target_stats").iloc[0], tab("dev_hazard_cost").set_index("id"), tab("test_prediction_range").iloc[0]
+K = {
+    "n_train": f"{int(split.loc['training', 'encounters']):,}", "n_test": f"{int(split.loc['test', 'encounters']):,}",
+    "p_train": f"{int(split.loc['training', 'patients']):,}", "p_test": f"{int(split.loc['test', 'patients']):,}",
+    "mean": f"{stats['mean']:.2f}", "median": f"{stats['median']:.0f}", "long": f"{stats['share_7_days_or_more']:.1%}",
+    "mae": ci(*head.loc[(FINAL, "mae"), ["estimate", "lo", "hi"]], 3), "mae_triv": ci(*head.loc[("trivial", "mae"), ["estimate", "lo", "hi"]], 3),
+    "cv_mae": f"{head.loc[(FINAL, 'mae'), 'cross_validation']:.3f}", "cv_triv": f"{cv.loc['Trivial (median)', 'mae']:.3f}",
+    "opened": REC["opened"], "n_cand": LOCK["selection"]["search"],
+}
+```
+
+# A. Method {#sec-method}
+
+**Task.** @tbl-card is the profile of the task (`tasks/task2_los.yaml`). The data are the encounters of the Diabetes 130-US Hospitals data set [@strack2014].
+
+```{python}
+#| label: tbl-card
+#| tbl-cap: "Profile of task 2."
+md_table(task_card(P), widths=[2, 9])
+```
+
+**Procedure.**
+
+1. *Split.* The patients are split, not the encounters: `{python} K["n_train"]` encounters of `{python} K["p_train"]` patients for training, in five folds, and `{python} K["n_test"]` encounters of `{python} K["p_test"]` patients for the test. The patients of task 1 keep their split.
+2. *Inputs.* A guard in the code refuses each column that the profile does not permit.
+3. *Candidates.* In the order of simplicity: the trivial model (the training median), a linear model (ridge regression on the days, and on the logarithm of the days), and LightGBM [@ke2017] with the absolute-error objective (`{python} K["n_cand"]`).
+4. *Selection.* A more complex candidate replaces a simpler one only if it is better in at least 4 of 5 folds and its mean gain is above one standard error. I wrote this rule before the results existed.
+5. *Missing values.* The default is a level of its own for a missing value. Four other methods are compared on the folds.
+6. *Hazards.* For each hazard of the profile, the same model is run with the error made on purpose, on the folds only.
+7. *Lock and test.* The model was locked before the test part was opened (`{python} K["opened"]`). A later run of the evaluation must reproduce the predictions of that opening. Each test result has a 95% interval from a bootstrap over patients (1,000 replicates).
+
+A method for class imbalance does not apply: the outcome is a number of days.
+
+# B. Results {#sec-results}
+
+This part gives numbers only. Their reading is in @sec-interpretation.
+
+## The outcome and the inputs
+
+The mean length of stay in the training part is `{python} K["mean"]` days and the median is `{python} K["median"]` days. `{python} K["long"]` of the stays last 7 days or more (@tbl-target, @fig-target).
+
+```{python}
+#| label: tbl-target
+#| tbl-cap: "The outcome in the training part."
+t = tab("dev_target_stats")
+SHOWN.add("@tbl-target", "dev_target_stats")
+md_table(pd.DataFrame({"Encounters": [f"{int(t.loc[0, 'encounters']):,}"], "Mean (days)": [f"{t.loc[0, 'mean']:.2f}"], "Median (days)": [f"{t.loc[0, 'median']:.0f}"],
+                       "Standard deviation": [f"{t.loc[0, 'sd']:.2f}"], "Skewness": [f"{t.loc[0, 'skewness']:.2f}"],
+                       "1 to 3 days": [f"{t.loc[0, 'share_1_to_3_days']:.1%}"], "7 days or more": [f"{t.loc[0, 'share_7_days_or_more']:.1%}"]}))
+```
+
+![Length of stay in the training part.](task2_los/figures/dev_target_distribution.png){#fig-target width=62%}
+
+```{python}
+#| label: tbl-inputs
+#| tbl-cap: "The permitted inputs in the training part. 'Missing' includes the codes for an unknown value."
+t = tab("dev_inputs")
+g = tab("dev_guard_check")
+K["guard"] = f"{int(g['refused'].sum())} of {len(g)}"
+md_table(pd.DataFrame({"Input": [f"`{c}`" for c in t["input"]], "Kind": t["kind"], "Levels": t["levels"], "Missing": [f"{v:.1%}" for v in t["missing_share"]]}), widths=[4, 3, 2, 2], align=["l", "l", "r", "r"])
+```
+
+The guard refused `{python} K["guard"]` forbidden columns (@tbl-inputs lists the permitted ones).
+
+## Candidates on the training folds
+
+```{python}
+#| label: tbl-cv
+#| tbl-cap: "Candidates on the five training folds, in the order of simplicity. Gain = fall of the mean absolute error against the candidate that held the place."
+rows = []
+for run in cv.index:
+    c = chain[chain["challenger"] == run]
+    rows.append({"Candidate": run, "MAE (days)": f"{cv.loc[run, 'mae']:.4f} ± {cv.loc[run, 'mae_sd']:.4f}", "RMSE": f"{cv.loc[run, 'rmse']:.3f}", "Mean error": f"{cv.loc[run, 'bias']:+.3f}",
+                 "Gain ± SE": "" if c.empty else f"{c['gain_days'].iloc[0]:+.4f} ± {c['se'].iloc[0]:.4f}", "Folds better": "" if c.empty else f"{int(c['folds_better'].iloc[0])} of 5",
+                 "Replaces": "" if c.empty else ("yes" if c["replaces"].iloc[0] else "no"), "Selected": "yes" if cv.loc[run, "selected"] else ""})
+SHOWN.add("@tbl-cv", "dev_cv_summary", "dev_selection_chain")
+md_table(pd.DataFrame(rows), widths=[5, 4, 2, 2, 4, 2, 2, 2])
+```
+
+The selected candidate is `{python} NAME`, with a cross-validated mean absolute error of `{python} K["cv_mae"]` days. The trivial model has `{python} K["cv_triv"]` days (@tbl-cv). @fig-search shows all candidates of the search, and @tbl-edge shows where the best one lies in the searched range.
+
+![Mean absolute error of each LightGBM configuration against the number of trees (five folds).](task2_los/figures/dev_search.png){#fig-search width=70%}
+
+```{python}
+#| label: tbl-edge
+#| tbl-cap: "Position of the best LightGBM candidate in the searched range."
+t = tab("dev_search_edge_check")
+SHOWN.add("@tbl-edge", "dev_search_edge_check")
+md_table(pd.DataFrame({"Setting": [f"`{s}`" for s in t["setting"]], "Best value": [f"{v:g}" for v in t["best_value"]], "Searched range": t["searched_range"], "Position": t["position"]}))
+```
+
+## Methods for missing values
+
+```{python}
+#| label: tbl-missing
+#| tbl-cap: "Methods for missing values on the five folds. Gain = fall of the mean absolute error against 'a level of its own'; a method is better or worse by the rule only with 4 of 5 folds and a gain above one standard error."
+def method_table(t, ref):
+    rows = []
+    for r in t.itertuples():
+        first = r.method == ref
+        rows.append({"Method": r.description, "Model": r.model, "MAE (days)": f"{r.mae:.4f}", "Gain ± SE": "reference" if first else f"{r.gain:+.4f} ± {r.se:.4f}",
+                     "Folds better": "" if first else f"{int(r.folds_better)} of 5", "By the rule": "" if first else ("better" if r.better_by_rule else "worse" if r.worse_by_rule else "no difference")})
+    return pd.DataFrame(rows)
+
+miss, weight = tab("dev_missing_methods"), tab("dev_missing_weight")
+K["miss_better"] = int(miss["better_by_rule"].sum())
+K["miss_worse"] = int(miss["worse_by_rule"].sum())
+K["miss_runs"] = int((miss["method"] != "own_level").sum())
+SHOWN.add("@tbl-missing", "dev_missing_methods")
+md_table(method_table(miss, "own_level"), widths=[7, 5, 2, 4, 2, 3])
+```
+
+```{python}
+#| label: tbl-weight
+#| tbl-cap: "The column `weight` (97% missing): kept, removed, or replaced by an indicator."
+SHOWN.add("@tbl-weight", "dev_missing_weight")
+md_table(method_table(weight, "kept"), widths=[7, 5, 2, 4, 2, 3])
+```
+
+Of `{python} K["miss_runs"]` runs with another method, `{python} K["miss_better"]` are better and `{python} K["miss_worse"]` are worse than the default by the rule (@tbl-missing). @tbl-weight gives the same comparison for `weight`.
+
+## The cost of each hazard
+
+```{python}
+#| label: tbl-hazard
+#| tbl-cap: "The same model on the five folds with one error made on purpose (hazard), or with one change of the task (sensitivity). Change = difference of the mean absolute error to the correct run; a negative value looks like a better model."
+t = tab("dev_hazard_cost")
+SHOWN.add("@tbl-hazard", "dev_hazard_cost")
+md_table(pd.DataFrame({"Run": t["id"].str.replace("_", " "), "Kind": t["kind"], "What is done": t["what"], "MAE (days)": [f"{v:.4f}" for v in t["mae"]],
+                       "Change": ["" if k == "reference" else f"{v:+.4f}" for k, v in zip(t["kind"], t["change_days"])],
+                       "Apparent gain / real gain": ["" if k != "hazard" else f"{v:.1f}" for k, v in zip(t["kind"], t["apparent_gain_as_multiple_of_the_real_gain"])]}), widths=[4, 3, 9, 2, 2, 3])
+```
+
+## The test patients
+
+```{python}
+#| label: tbl-split
+#| tbl-cap: "Training part and test part."
+t = tab("test_split")
+SHOWN.add("@tbl-split", "test_split")
+md_table(pd.DataFrame({"Part": t["part"], "Encounters": [f"{int(v):,}" for v in t["encounters"]], "Patients": [f"{int(v):,}" for v in t["patients"]],
+                       "Mean (days)": [f"{v:.2f}" for v in t["mean_days"]], "Median (days)": [f"{v:.0f}" for v in t["median_days"]]}))
+```
+
+```{python}
+#| label: tbl-test
+#| tbl-cap: "Results on the test patients with 95% intervals (bootstrap over patients). The last column is the value from the five training folds."
+rows = []
+for key, spec in LOCK["candidates"].items():
+    g = head.loc[key]
+    rows.append({"Candidate": spec["name"] + (" (final)" if key == FINAL else ""), "MAE (days)": ci(*g.loc["mae", ["estimate", "lo", "hi"]], 3), "RMSE": f"{g.loc['rmse', 'estimate']:.3f}",
+                 "R²": f"{g.loc['r2', 'estimate']:.3f}", "Mean error": f"{g.loc['bias', 'estimate']:+.3f}", "Within 1 day": f"{g.loc['within_1_day', 'estimate']:.1%}",
+                 "MAE, training folds": f"{g.loc['mae', 'cross_validation']:.3f}"})
+SHOWN.add("@tbl-test", "test_headline")
+md_table(pd.DataFrame(rows), widths=[6, 5, 2, 2, 2, 2, 3])
+```
+
+```{python}
+#| label: tbl-paired
+#| tbl-cap: "Final model against each other candidate on the test patients. Positive = the final model has the lower mean absolute error."
+t = tab("test_paired")
+SHOWN.add("@tbl-paired", "test_paired")
+md_table(pd.DataFrame({"Comparison": t["comparison"], "Difference (days)": [ci(e, l, h, 3) for e, l, h in zip(t["estimate"], t["lo"], t["hi"])],
+                       "Interval excludes zero": ["yes" if v else "no" for v in t["interval_excludes_zero"]]}), widths=[6, 5, 3])
+```
+
+On the test patients, the final model has a mean absolute error of `{python} K["mae"]` days and the trivial model has `{python} K["mae_triv"]` days (@tbl-test, @tbl-paired).
+
+## Error by observed length of stay
+
+```{python}
+#| label: tbl-bands
+#| tbl-cap: "Mean prediction and mean absolute error of the final model by observed length of stay (test patients), and the range of its predictions."
+t = tab("test_error_bands")
+SHOWN.add("@tbl-bands", "test_error_bands", "test_prediction_range")
+md_table(pd.DataFrame({"Observed stay (days)": t["observed_days"], "Encounters": [f"{int(v):,}" for v in t["encounters"]], "Mean prediction (days)": [f"{v:.2f}" for v in t["mean_prediction"]],
+                       "MAE (days)": [f"{v:.2f}" for v in t["mae"]]}))
+```
+
+The predictions lie between `{python} f"{rng['minimum']:.2f}"` and `{python} f"{rng['maximum']:.2f}"` days; 90% of them lie between `{python} f"{rng['p05']:.2f}"` and `{python} f"{rng['p95']:.2f}"` days (@tbl-bands, @fig-observed).
+
+![Left: mean prediction by observed length of stay. Right: observed against predicted in ten groups of equal size.](task2_los/figures/test_observed_predicted.png){#fig-observed width=92%}
+
+## The inputs that the model uses
+
+```{python}
+#| label: tbl-importance
+#| tbl-cap: "Rise of the mean absolute error on the test patients when a group of inputs is shuffled (ten repeats)."
+t = tab("test_importance")
+SHOWN.add("@tbl-importance", "test_importance")
+md_table(pd.DataFrame({"Group": t["group"], "Inputs": t["columns"], "Rise of the MAE (days)": [f"{v:+.4f} ± {s:.4f}" for v, s in zip(t["worsening"], t["sd_over_repeats"])],
+                       "Share of the gain over the trivial model": [f"{v:.0%}" for v in t["worsening_as_share_of_the_gain_over_trivial"]]}), widths=[4, 7, 4, 4])
+```
+
+## Subgroups
+
+```{python}
+#| label: tbl-subgroups
+#| tbl-cap: "Subgroups of the test patients with at least 300 encounters. Gain = mean absolute error of the trivial model minus that of the final model, with its 95% interval."
+sub, sizes = tab("test_subgroups"), tab("test_subgroup_sizes")
+w = sub.set_index(["variable", "group", "metric"])
+rows = []
+for r in sizes[sizes["evaluated"]].itertuples():
+    g = w.loc[(r.variable, r.group)]
+    rows.append({"Variable": r.variable, "Group": r.group, "Encounters": f"{r.n:,}", "Mean stay (days)": f"{g.loc['mean_days', 'estimate']:.2f}",
+                 "MAE (days)": ci(*g.loc["mae", ["estimate", "lo", "hi"]], 2), "Gain over trivial": ci(*g.loc["gain_over_trivial", ["estimate", "lo", "hi"]], 2)})
+small = sizes[~sizes["evaluated"]]
+K["small"] = ", ".join(f"{r.variable} {r.group} ({r.n})" for r in small.itertuples()) or "none"
+rel = tab("test_subgroup_relation").iloc[0]
+K["rel"], K["rel_n"] = f"{rel['rank_correlation_of_error_and_mean_stay']:+.2f}", int(rel["groups"])
+SHOWN.add("@tbl-subgroups", "test_subgroups", "test_subgroup_sizes", "test_subgroup_relation")
+md_table(pd.DataFrame(rows), widths=[3, 4, 2, 3, 5, 5])
+```
+
+Over the `{python} K["rel_n"]` groups of @tbl-subgroups, the rank correlation between the error of a group and its mean length of stay is `{python} K["rel"]`. Groups with fewer than 300 test encounters are not evaluated: `{python} K["small"]`.
+
+## Without the encounters that end in death
+
+```{python}
+#| label: tbl-deaths
+#| tbl-cap: "Test patients without the encounters that end in death."
+t = tab("test_without_deaths").set_index("metric")
+SHOWN.add("@tbl-deaths", "test_without_deaths")
+md_table(pd.DataFrame({"Encounters": [f"{int(t['encounters'].iloc[0]):,}"], "MAE, final model (days)": [ci(*t.loc["mae", ["estimate", "lo", "hi"]], 3)],
+                       "MAE, trivial model (days)": [ci(*t.loc["mae_trivial", ["estimate", "lo", "hi"]], 3)], "Gain (days)": [ci(*t.loc["gain_over_trivial", ["estimate", "lo", "hi"]], 3)]}))
+```
+
+# C. Interpretation {#sec-interpretation}
+
+Each claim starts with its message in plain words, in bold. The numbers that support the message follow. At its end, each claim names its kind and the result of @sec-results that it rests on. A *prediction* claim is about how well the model predicts. An *association* is not a cause. A *limitation* says what the results do not show. @tbl-terms gives the meaning of the words.
+
+```{python}
+#| label: tbl-terms
+#| tbl-cap: "The words of this part."
+terms("stay", "trivial", "folds", "test", "interval", "clearly", "mae", "own_level", "shuffle", "leak")
+```
+
+```{python}
+#| label: claims
+#| code-summary: "The claims that notebook 03 saved; each basis must be a result shown in part B"
+claims = tab("interpretation_claims")
+SHOWN.claims(claims)
+```
+
+# Revision and reproducibility {.unnumbered}
+
+```{python}
+#| label: revision
+#| code-summary: "Revision log and fingerprints"
+log = tab("revision_log")
+assert list(log.columns) == ["no", "area", "finding", "severity", "action", "status"]
+K["n_rev"], K["n_fix"] = len(log), int((log["status"] == "Fixed").sum())
+```
+
+I revised the three notebooks of the task before I wrote this report: `{python} K["n_rev"]` points, of which `{python} K["n_fix"]` led to a correction. The log is `reports/task2_los/tables/revision_log.csv`.
+
+The notebooks are in `notebooks/04_task2_los/`. They are run with `python run_tasks.py task2_los`, and this report with `python render_report.py 04_task2_los_report`.
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Versions and SHA-256 fingerprints (first 20 characters)."
+md_table(env_table([ROOT / "tasks" / f"{TASK}.yaml", T.SPLITS_ALL, T.task_dirs(TASK)["lock"], ROOT / REC["predictions"]],
+                   packages=("numpy", "pandas", "scikit-learn", "lightgbm")), widths=[5, 4])
+```
+
+# References {.unnumbered}

@@ -1,0 +1,9 @@
+factor,adjusted_for,crude_OR,adjusted_OR,change_pct
+HbA1c tested,"age, prior_inpatient, discharge, primary_dx",0.8470730714700524,0.9305178927169898,9.85095903262787
+Diabetes medication changed,"age, prior_inpatient, discharge, primary_dx",1.131919113391433,1.0856183389479828,-4.090466703466545
+Any diabetes medication,"age, prior_inpatient, discharge, primary_dx",1.239304596338156,1.1888922156259423,-4.067795831724497
+Insulin prescribed,"age, prior_inpatient, discharge, primary_dx",1.2381929640219445,1.152375891085869,-6.930831900168554
+Emergency admission,"age, prior_inpatient, primary_dx",1.081200486583636,1.0393314088539176,-3.872461976225683
+Age 70+,"prior_inpatient, discharge, primary_dx",1.1346562642065674,1.045468653143577,-7.860319805783355
+Stay of 6+ days,"age, prior_inpatient, primary_dx",1.2918652498339571,1.1844618223258228,-8.313825882532166
+Any prior inpatient visit,"age, discharge, primary_dx",2.1529617699921513,2.091530169896173,-2.853353039157891

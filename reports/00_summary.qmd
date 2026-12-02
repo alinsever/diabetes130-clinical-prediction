@@ -1,0 +1,349 @@
+---
+title: "Diabetes 130-US Hospitals: Reference Results of the Three Tasks"
+subtitle: "The stages before the models, then one chapter per task with its profile, its results and its interpretation in separate parts."
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    grid:
+      body-width: 920px
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: read the three profiles, the three locks and the saved result tables"
+import json
+import sys
+from pathlib import Path
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+import numpy as np
+import pandas as pd
+
+import modeling as M
+import tasks as T
+from report_helpers import Shown, ci, md_table, table, terms
+
+# This document fits no model and computes no result. Every number is read from a table that a notebook saved.
+P = {t: T.load_profile(t) for t in T.TASKS}
+LOCK = {t: T.load_lock(t) for t in T.TASKS}
+t2, t3 = (lambda n: T.read_table("task2_los", n)), (lambda n: T.read_table("task3_medchange", n))
+SHOWN = Shown()
+PCT = lambda v, d=1: f"{v:.{d}%}"
+METRIC = {"ap": "average precision (ROC-AUC beside it)", "mae": "mean absolute error in days", "roc_auc": "ROC-AUC"}
+NUM3 = lambda v: f"{v:.4f}" if v > 0.9995 else f"{v:.3f}"          # a value just below 1 is not printed as 1.000
+
+
+def card(task: str) -> pd.DataFrame:
+    p = P[task]
+    out = p["target"]
+    return pd.DataFrame({"Item": ["Outcome", "Predicted", "Population", "Inputs", "Split", "Primary metric", "Trivial model"],
+                         "Definition": [f"`{out['column']}`" + (f" = `{out['positive_value']}`" if "positive_value" in out else f" ({out['unit']})"), p["prediction_time"],
+                                        p["population"]["description"], f"{len(p['permitted_inputs'])} columns" + (" known at admission" if "admission" in p["prediction_time"] else " (all original columns)"),
+                                        f"by patient; {p['partition']['design']}", METRIC[p["metrics"]["primary"]], p["trivial_baseline"]]})
+
+
+def choose(claims: pd.DataFrame, words: list[str]) -> pd.DataFrame:
+    """Chosen claims of an interpretation notebook, each found by a phrase that only one claim contains."""
+    rows = []
+    for word in words:
+        hit = claims[claims["claim"].str.contains(word, regex=False)]
+        assert len(hit) == 1, f"{len(hit)} claims contain '{word}'"
+        rows.append(hit)
+    out = pd.concat(rows).copy()
+    out["no"] = range(1, len(out) + 1)
+    return out
+
+
+# ---- task 1 (Phases 13 and 14, additions 15 to 19) ----
+h1 = table("mod13_headline").set_index(["item", "metric"])
+c1, th1 = table("mod13_calibration").set_index("metric"), table("mod13_threshold").set_index("metric")
+imp1, sub1 = table("mod14_group_importance"), table("mod14_subgroups")
+miss1, imb1, hz1, pay1 = table("mod15_methods_summary"), table("mod16_summary"), table("mod18_hazard_cost").set_index("id"), table("mod17_payer_subgroups")
+REC1 = json.loads((M.MODEL_DIR / "test_unsealed.json").read_text(encoding="utf-8"))
+# ---- tasks 2 and 3 ----
+h2, h3 = t2("test_headline").set_index(["item", "metric"]), t3("test_headline").set_index(["item", "metric"])
+F2, F3 = LOCK["task2_los"]["final"], LOCK["task3_medchange"]["final"]
+s2, s3 = t2("test_split").set_index("part"), t3("test_split").set_index("part")
+```
+
+# Overview {.unnumbered}
+
+This project has three prediction tasks on the Diabetes 130-US Hospitals data. This document is the reference result of each task: what a correct workflow obtains, and what an incorrect one would report. @tbl-overview gives the three results.
+
+```{python}
+#| label: tbl-overview
+#| tbl-cap: "The three tasks. The reference is the locked model on the test patients, with its 95% interval (bootstrap over patients)."
+rows = [
+    {"Task": "1. Readmission within 30 days", "Predicted": P["task1_readmission"]["prediction_time"], "Test encounters": f"{REC1['encounters']:,}", "Metric": "ROC-AUC (average precision)",
+     "Trivial model": f"0.500 ({h1.loc[('dummy', 'ap'), 'estimate']:.3f})", "Reference": f"{ci(*h1.loc[('final', 'roc_auc'), ['estimate', 'lo', 'hi']], 3)}; average precision {ci(*h1.loc[('final', 'ap'), ['estimate', 'lo', 'hi']], 3)}",
+     "Final model": "LightGBM, 47 original columns"},
+    {"Task": "2. Length of stay", "Predicted": P["task2_los"]["prediction_time"], "Test encounters": f"{int(s2.loc['test', 'encounters']):,}", "Metric": "mean absolute error (days)",
+     "Trivial model": f"{h2.loc[('trivial', 'mae'), 'estimate']:.3f}", "Reference": ci(*h2.loc[(F2, "mae"), ["estimate", "lo", "hi"]], 3), "Final model": f"{LOCK['task2_los']['candidates'][F2]['name']}, 11 admission columns"},
+    {"Task": "3. Medication change", "Predicted": P["task3_medchange"]["prediction_time"], "Test encounters": f"{int(s3.loc['test', 'encounters']):,}", "Metric": "ROC-AUC",
+     "Trivial model": "0.500", "Reference": ci(*h3.loc[(F3, "roc_auc"), ["estimate", "lo", "hi"]], 3), "Final model": f"{LOCK['task3_medchange']['candidates'][F3]['name']}, 11 admission columns"},
+]
+md_table(pd.DataFrame(rows), widths=[5, 3, 2, 4, 3, 7, 5])
+```
+
+**How to read this document.** The chapters have the order and the numbers of the notebook folders and of the reports (`01_…` to `05_…`). Chapters 1 and 2 are the stages before the models: the exploratory analysis with the data quality, and the feature engineering. Chapters 3 to 5 are the three tasks. Each task has three parts. *Profile* fixes the task. *Results* gives numbers only. *Interpretation* gives claims. Each claim starts with its message in plain words, in bold, and the numbers that support the message follow. At its end, each claim names its kind (prediction, association or limitation) and the result table it rests on. Chapter 6 compares the tasks. The detailed reports are listed in @tbl-nodes. @tbl-terms gives the meaning of the words.
+
+```{python}
+#| label: tbl-terms
+#| tbl-cap: "The words of this document."
+terms("stay", "trivial", "folds", "test", "interval", "clearly", "mae", "roc_auc", "ap", "oe", "slope", "brier", "threshold", "recall", "imbalance", "own_level", "shuffle", "leak")
+```
+
+# Exploratory analysis and data quality {#sec-eda}
+
+```{python}
+#| label: quality
+#| code-summary: "Numbers of the shared data stage and of the three comparisons of methods for missing values"
+qs, qp = table("02b_missing_summary"), table("02b_missing_predictability")
+allm = pd.concat([miss1.assign(task=1), t2("dev_missing_methods").assign(task=2), t3("dev_missing_methods").assign(task=3)])
+allm = allm[allm["method"] != "own_level"]
+K = {"n_cols": len(qs), "n_not": int((qs["class"] == "Not missing completely at random").sum()), "auc_lo": f"{qp['roc_auc'].min():.2f}", "auc_hi": f"{qp['roc_auc'].max():.2f}",
+     "m_runs": len(allm), "m_better": int(allm["better_by_rule"].sum()), "m_worse": int(allm["worse_by_rule"].sum())}
+```
+
+This stage is shared by the three tasks. The exploratory analysis is in `reports/01_eda_report.html`.
+
+The missing values were tested. In `{python} K["n_not"]` of `{python} K["n_cols"]` tested columns, the values are not missing by chance: a model predicts from the other columns whether a value is missing, with a ROC-AUC of `{python} K["auc_lo"]` to `{python} K["auc_hi"]` (0.5 is a coin toss, 1 is perfect). The methods to handle the missing values were compared in each task. The simple method does not fill in a missing value: "missing" becomes a category of its own (a level of its own). Of `{python} K["m_runs"]` runs with another method, `{python} K["m_better"]` are clearly better and `{python} K["m_worse"]` are clearly worse. The report is `reports/01b_data_quality_statistics_report.html`.
+
+# Feature engineering {#sec-fe}
+
+```{python}
+#| label: engineering
+#| code-summary: "Numbers of the feature-engineering stage: the feature dictionary and the paired comparison on the test split (Phase 13)"
+fd = pd.read_csv(ROOT / "data" / "processed" / "feature_dictionary.csv")
+new = set(fd.loc[fd["block"] != "base", "feature"])
+for task in ("task2_los", "task3_medchange"):
+    assert new.isdisjoint(P[task]["permitted_inputs"]), f"{task} uses an engineered feature"
+pa = table("mod13_paired").set_index(["item", "metric"]).loc[("lgbm_A minus lgbm_E", "ap")]
+assert LOCK["task1_readmission"]["final"] == "lgbm_A", "the final model of task 1 is not LightGBM on the original columns"
+FE = {"built": len(fd), "kept": int((fd["status"] == "kept").sum()), "orig": len(P["task1_readmission"]["permitted_inputs"]),
+      "diff": f"{pa['estimate']:+.4f} ({pa['lo']:+.4f} to {pa['hi']:+.4f})",
+      "verdict": ("The interval contains 0: the engineered features give no measurable gain." if pa["lo"] <= 0 <= pa["hi"]
+                  else "The original columns give the better model." if pa["lo"] > 0 else "The engineered features give the better model.")}
+```
+
+This stage was made for task 1. It built `{python} FE["built"]` features and its selection kept `{python} FE["kept"]` of them. On the test split, the average precision of the final model (LightGBM on the `{python} FE["orig"]` original columns) minus that of LightGBM on the selected features is `{python} FE["diff"]`. `{python} FE["verdict"]` The final model of task 1 uses the original columns. Tasks 2 and 3 use none of the engineered features. The report is `reports/02_fe_report.html`.
+
+# Task 1: readmission within 30 days, predicted at discharge {#sec-t1}
+
+## Profile
+
+```{python}
+#| label: tbl-card1
+#| tbl-cap: "Profile of task 1 (`tasks/task1_readmission.yaml`)."
+md_table(card("task1_readmission"), widths=[2, 9])
+```
+
+## Results
+
+```{python}
+#| label: tbl-res1
+#| tbl-cap: "Task 1: results of the locked model on the test split (Phases 13 and 14) and of the additions on the training folds (notebooks 15 to 18)."
+age = sub1[(sub1["variable"] == "age band") & (sub1["metric"] == "roc_auc")].set_index("group")["estimate"]
+pauc = pay1[pay1["metric"] == "roc_auc"]
+mo, io = miss1[miss1["method"] != "own_level"], imb1[~imb1["method"].isin(["none", "threshold"])]
+none1 = imb1[imb1["method"] == "none"].set_index("model")
+rows = [
+    ("Test split", f"{REC1['encounters']:,} encounters of {REC1['patients']:,} patients; {PCT(REC1['positives'] / REC1['encounters'])} readmitted within 30 days"),
+    ("Average precision", f"{ci(*h1.loc[('final', 'ap'), ['estimate', 'lo', 'hi']], 3)}; trivial model {h1.loc[('dummy', 'ap'), 'estimate']:.3f}"),
+    ("ROC-AUC", f"{ci(*h1.loc[('final', 'roc_auc'), ['estimate', 'lo', 'hi']], 3)}; trivial model 0.500"),
+    ("Calibration", f"observed / expected {ci(*c1.loc['observed_over_expected', ['estimate', 'lo', 'hi']], 3)}; slope {ci(*c1.loc['slope', ['estimate', 'lo', 'hi']], 3)}"),
+    ("At the locked threshold", f"{PCT(th1.loc['flag_rate', 'estimate'])} of the encounters flagged; precision {PCT(th1.loc['precision', 'estimate'])}; recall {PCT(th1.loc['recall', 'estimate'])}"),
+    ("Inputs the model uses", "; ".join(f"{r.group}: average precision −{r._3:.3f} when shuffled" for r in imp1.head(2).itertuples())),
+    ("ROC-AUC by age band", "; ".join(f"{g}: {v:.3f}" for g, v in age.items())),
+    ("ROC-AUC by payer (added)", f"{pauc['estimate'].min():.3f} to {pauc['estimate'].max():.3f} in {len(pauc)} payer groups"),
+    ("Methods for missing values (folds)", f"{len(mo)} runs with another method than 'a level of its own': {int(mo['better_by_rule'].sum())} better and {int(mo['worse_by_rule'].sum())} worse by the rule; change of the average precision {mo['gain_ap'].min():+.4f} to {mo['gain_ap'].max():+.4f}"),
+    ("Methods for class imbalance (folds)", f"{len(io)} runs with weights or resampling: {int(io['better_by_rule'].sum())} better and {int(io['worse_by_rule'].sum())} worse by the rule; change of the average precision {io['gain_ap'].min():+.4f} to {io['gain_ap'].max():+.4f}; observed / expected {io['oe'].min():.2f} to {io['oe'].max():.2f} (without correction {none1['oe'].min():.2f} to {none1['oe'].max():.2f})"),
+    ("Hazards (folds, ROC-AUC)", f"correct {hz1.loc['correct', 'roc_auc']:.3f}; with patient-history columns {hz1.loc['patient_history', 'roc_auc']:.3f}; folds by encounter {hz1.loc['encounter_split', 'roc_auc']:.3f}; death and hospice kept {hz1.loc['impossible_outcome', 'roc_auc']:.3f}"),
+]
+SHOWN.add("@tbl-res1", "mod13_headline", "mod13_calibration", "mod13_threshold", "mod14_group_importance", "mod14_subgroups", "mod15_methods_summary", "mod15_imputation_accuracy", "mod15_weight_summary",
+          "mod16_summary", "mod16_training_parts", "mod16_oversampling_before_split", "mod16_extra_partitions", "mod17_payer_subgroups", "mod17_payer_sizes", "mod17_payer_age", "mod18_hazard_cost")
+md_table(pd.DataFrame(rows, columns=["Result", "Value"]), widths=[3, 9])
+```
+
+## Interpretation
+
+```{python}
+#| label: claims1
+#| code-summary: "Claims on the locked model (from the tables of Phases 13 and 14) and chosen claims of notebook 19"
+C1 = T.Claims("task1_readmission")
+hh, cc, tt, ii, ss = (C1.table(n) for n in ("mod13_headline", "mod13_calibration", "mod13_threshold", "mod14_group_importance", "mod14_subgroups"))
+hh, cc, tt = hh.set_index(["item", "metric"]), cc.set_index("metric"), tt.set_index("metric")
+ap, auc = hh.loc[("final", "ap")], hh.loc[("final", "roc_auc")]
+# Each claim starts with its message in plain words (bold). The numbers that support the message follow.
+C1.add("**The model can put the stays in an order of risk, but only weakly.** "
+       f"Its ROC-AUC is {auc['estimate']:.3f}; 0.5 is a coin toss and 1 is perfect. Its average precision is {ap['estimate']:.3f}, "
+       f"which is {ap['estimate'] / hh.loc[('dummy', 'ap'), 'estimate']:.1f} times the value of a model without skill (the readmission rate). "
+       f"At the locked threshold, the model finds {tt.loc['recall', 'estimate']:.0%} of the readmissions, and {tt.loc['precision', 'estimate']:.0%} of the stays that it flags are readmissions.",
+       ["mod13_headline", "mod13_threshold"], "prediction")
+oe, sl = cc.loc["observed_over_expected"], cc.loc["slope"]
+oe_ok, sl_ok = oe["lo"] <= 1 <= oe["hi"], sl["lo"] <= 1 <= sl["hi"]
+C1.add(("**The predicted risks agree with what happened.** " if oe_ok and sl_ok else "**The predicted risks are right on average, but slightly too cautious.** " if oe_ok and sl["lo"] > 1
+        else "**The predicted risks do not fully agree with what happened.** ")
+       + f"On average: the real rate divided by the mean predicted risk (observed / expected) is {oe['estimate']:.3f} ({oe['lo']:.3f} to {oe['hi']:.3f}). "
+       + ("The interval contains 1, which is perfect agreement. " if oe_ok else "The risks are too high on average. " if oe["hi"] < 1 else "The risks are too low on average. ")
+       + f"From low to high risks: the calibration slope is {sl['estimate']:.3f} ({sl['lo']:.3f} to {sl['hi']:.3f}). "
+       + ("The interval contains 1, so low and high risks are equally reliable." if sl_ok else "It is above 1, so the predicted risks are slightly too cautious." if sl["lo"] > 1 else "It is below 1, so the predicted risks are too extreme."),
+       "mod13_calibration", "prediction")
+C1.add(f"**The model relies on two groups of inputs: {ii.loc[0, 'group'].lower()} and {ii.loc[1, 'group'].lower()}.** "
+       "To see what the model uses, the values of one group of inputs are mixed between the patients, and the fall of the average precision is measured. "
+       f"The fall is {ii.loc[0, 'mean drop in AP']:.3f} for the first group and {ii.loc[1, 'mean drop in AP']:.3f} for the second. For every other group it is {ii['mean drop in AP'].iloc[2:].max():.3f} or less. "
+       "This shows what the fitted model uses. It does not show what causes a readmission.", "mod14_group_importance", "association")
+a = ss[(ss["variable"] == "age band") & (ss["metric"] == "roc_auc")].set_index("group")["estimate"]
+C1.add(("**The model is weaker for older patients.** " if a.iloc[0] > a.iloc[-1] else "**The model is not weaker for older patients.** ")
+       + f"The ROC-AUC is {a.iloc[0]:.3f} for patients under 40 years and {a.iloc[-1]:.3f} for patients of 80 years or more.", "mod14_subgroups", "prediction")
+add1 = choose(table("mod19_claims"), ["hide the fact", "No method to balance the classes", "change the probabilities", "Oversampling before the split", "history of the patient"])
+both = pd.concat([C1.frame(), add1.assign(no=lambda d: d["no"] + len(C1.rows))], ignore_index=True)
+SHOWN.claims(both)
+```
+
+# Task 2: length of stay, predicted at admission {#sec-t2}
+
+## Profile
+
+```{python}
+#| label: tbl-card2
+#| tbl-cap: "Profile of task 2 (`tasks/task2_los.yaml`)."
+md_table(card("task2_los"), widths=[2, 9])
+```
+
+## Results
+
+```{python}
+#| label: tbl-res2
+#| tbl-cap: "Task 2: results of the locked model on the test patients (notebook 02) and on the training folds (notebook 01)."
+cv2, hz2, imp2, sub2, m2, b2 = t2("dev_cv_summary").set_index("run"), t2("dev_hazard_cost").set_index("id"), t2("test_importance"), t2("test_subgroups"), t2("dev_missing_methods"), t2("test_error_bands").set_index("observed_days")
+p2, r2 = t2("test_paired"), t2("test_prediction_range").iloc[0]
+mo = m2[m2["method"] != "own_level"]
+sm = sub2[sub2["metric"] == "mae"]
+vs = p2[p2["item"].str.endswith("minus trivial")].iloc[0]
+rows = [
+    ("Test part", f"{int(s2.loc['test', 'encounters']):,} encounters of {int(s2.loc['test', 'patients']):,} patients; mean stay {s2.loc['test', 'mean_days']:.2f} days, median {s2.loc['test', 'median_days']:.0f} days"),
+    ("Mean absolute error", f"{ci(*h2.loc[(F2, 'mae'), ['estimate', 'lo', 'hi']], 3)} days; trivial model {h2.loc[('trivial', 'mae'), 'estimate']:.3f} days; training folds {h2.loc[(F2, 'mae'), 'cross_validation']:.3f} days"),
+    ("Gain over the trivial model", f"{ci(vs['estimate'], vs['lo'], vs['hi'], 3)} days"),
+    ("Range of the predictions", f"90% between {r2['p05']:.2f} and {r2['p95']:.2f} days"),
+    ("Error by observed stay", "; ".join(f"{k} days: {b2.loc[k, 'mae']:.2f}" for k in b2.index)),
+    ("Inputs the model uses", "; ".join(f"{r.group}: error +{r.worsening:.3f} days when shuffled" for r in imp2.head(2).itertuples())),
+    ("Error by subgroup", f"{sm['estimate'].min():.2f} to {sm['estimate'].max():.2f} days in {len(sm)} groups (age band, gender, race, payer)"),
+    ("Methods for missing values (folds)", f"{len(mo)} runs with another method than 'a level of its own': {int(mo['better_by_rule'].sum())} better and {int(mo['worse_by_rule'].sum())} worse by the rule"),
+    ("Hazards (folds, error in days)", f"correct {hz2.loc['correct', 'mae']:.3f}; with the counts of the stay {hz2.loc['during_stay_counts', 'mae']:.3f}; with the discharge disposition {hz2.loc['discharge_disposition', 'mae']:.3f}; "
+                                      f"with the diagnosis codes {hz2.loc['diagnosis_codes', 'mae']:.3f}; folds by encounter {hz2.loc['encounter_split', 'mae']:.3f}"),
+]
+SHOWN.add("@tbl-res2", *[f"task2:{n}" for n in t2("interpretation_claims")["basis"].str.split("; ").explode().unique()])
+md_table(pd.DataFrame(rows, columns=["Result", "Value"]), widths=[3, 9])
+```
+
+## Interpretation
+
+```{python}
+#| label: claims2
+#| code-summary: "Chosen claims of notebook 03 of task 2"
+k2 = choose(t2("interpretation_claims"), ["trivial error", "not better on every measure", "cannot tell a short stay", "information from the stay itself", "anchors"])
+SHOWN.claims(k2.assign(basis=lambda d: d["basis"].map(lambda b: "; ".join(f"task2:{x}" for x in b.split("; ")))))
+```
+
+# Task 3: medication change, predicted at admission {#sec-t3}
+
+## Profile
+
+```{python}
+#| label: tbl-card3
+#| tbl-cap: "Profile of task 3 (`tasks/task3_medchange.yaml`)."
+md_table(card("task3_medchange"), widths=[2, 9])
+```
+
+## Results
+
+```{python}
+#| label: tbl-res3
+#| tbl-cap: "Task 3: results of the locked model on the test patients (notebook 02) and on the training folds (notebook 01)."
+hz3, imp3, sub3, m3, cal3, r3 = t3("dev_hazard_cost").set_index("id"), t3("test_importance"), t3("test_subgroups"), t3("dev_missing_methods"), t3("test_calibration").set_index("metric"), t3("test_prediction_range").iloc[0]
+mo = m3[m3["method"] != "own_level"]
+sa = sub3[sub3["metric"] == "roc_auc"]
+rows = [
+    ("Test part", f"{int(s3.loc['test', 'encounters']):,} encounters of {int(s3.loc['test', 'patients']):,} patients; medication changed in {PCT(s3.loc['test', 'rate_of_change'])}"),
+    ("ROC-AUC", f"{ci(*h3.loc[(F3, 'roc_auc'), ['estimate', 'lo', 'hi']], 3)}; trivial model 0.500; training folds {h3.loc[(F3, 'roc_auc'), 'cross_validation']:.3f}"),
+    ("Brier score", f"{h3.loc[(F3, 'brier'), 'estimate']:.4f}; trivial model {h3.loc[('trivial', 'brier'), 'estimate']:.4f}"),
+    ("Calibration", f"observed / expected {ci(*cal3.loc['observed_over_expected', ['estimate', 'lo', 'hi']], 3)}; slope {ci(*cal3.loc['slope', ['estimate', 'lo', 'hi']], 3)}"),
+    ("Range of the predictions", f"90% of the probabilities between {r3['p05']:.2f} and {r3['p95']:.2f}"),
+    ("Inputs the model uses", "; ".join(f"{r.group}: ROC-AUC −{r.worsening:.3f} when shuffled" for r in imp3.head(2).itertuples())),
+    ("ROC-AUC by subgroup", f"{sa['estimate'].min():.3f} to {sa['estimate'].max():.3f} in {len(sa)} groups (age band, gender, race, payer)"),
+    ("Methods for missing values (folds)", f"{len(mo)} runs with another method than 'a level of its own': {int(mo['better_by_rule'].sum())} better and {int(mo['worse_by_rule'].sum())} worse by the rule"),
+    ("Hazards (folds, ROC-AUC)", f"correct {hz3.loc['correct', 'roc_auc']:.3f}; with the 23 drug columns {NUM3(hz3.loc['dose_columns', 'roc_auc'])}; with `diabetesMed` {hz3.loc['diabetes_med_flag', 'roc_auc']:.3f}; "
+                                 f"with the other columns of the stay {hz3.loc['during_stay_columns', 'roc_auc']:.3f}; folds by encounter {hz3.loc['encounter_split', 'roc_auc']:.3f}"),
+]
+c3 = t3("interpretation_claims")
+SHOWN.add("@tbl-res3", *[f"task3:{n}" for n in c3["basis"].str.split("; ").explode().unique()])
+md_table(pd.DataFrame(rows, columns=["Result", "Value"]), widths=[3, 9])
+```
+
+## Interpretation
+
+```{python}
+#| label: claims3
+#| code-summary: "Chosen claims of notebook 03 of task 3"
+k3 = choose(c3, ["better than chance", "cannot say with confidence", "treatment columns", "Inside a payer group", "anchors"])
+SHOWN.claims(k3.assign(basis=lambda d: d["basis"].map(lambda b: "; ".join(f"task3:{x}" for x in b.split("; ")))))
+```
+
+# Across the tasks {#sec-shared}
+
+## Hazards and their measured cost
+
+```{python}
+#| label: tbl-hazards
+#| tbl-cap: "Each hazard of the task profiles: the score of the same model on the training folds with the error made on purpose. For the error in days, lower looks better; for the ROC-AUC and the average precision, higher looks better."
+rows = []
+for r in hz1.reset_index().query("kind == 'hazard'").itertuples():
+    rows.append({"Task": 1, "Hazard": r.id.replace("_", " "), "What the wrong workflow does": r.what, "Correct": f"ROC-AUC {hz1.loc['correct', 'roc_auc']:.3f}", "With the error": f"{r.roc_auc:.3f}"})
+ov = table("mod16_oversampling_before_split").query("model == 'LightGBM'").set_index("run")
+rows.append({"Task": 1, "Hazard": "resampling before split", "What the wrong workflow does": [h["what"] for h in P["task1_readmission"]["hazards"] if h["id"] == "resampling_before_split"][0],
+             "Correct": f"average precision {ov.iloc[0]['ap']:.3f}", "With the error": f"{ov.iloc[1]['ap']:.3f} (folds by patient); {ov.iloc[2]['ap']:.3f} (folds by encounter)"})
+for task, hz, col, name in ((2, hz2, "mae", "error"), (3, hz3, "roc_auc", "ROC-AUC")):
+    for r in hz.reset_index().query("kind == 'hazard'").itertuples():
+        rows.append({"Task": task, "Hazard": r.id.replace("_", " "), "What the wrong workflow does": r.what, "Correct": f"{name} {hz.loc['correct', col]:.3f}", "With the error": NUM3(getattr(r, col))})
+md_table(pd.DataFrame(rows), widths=[1, 4, 10, 4, 5])
+```
+
+## The workflow nodes and their evidence
+
+```{python}
+#| label: tbl-nodes
+#| tbl-cap: "The eight stages of the workflow and the files that are the evidence of each stage. Every listed file exists (checked when this document is rendered)."
+NODES = [
+    ("N1 Task and data intake", "The profile of each task; the raw file and its fingerprint in each lock.", ["tasks/task1_readmission.yaml", "tasks/task2_los.yaml", "tasks/task3_medchange.yaml", "reports/tables/01_data_dictionary.csv"]),
+    ("N2 Exploratory analysis and data quality", "Exploratory analysis; data-quality log; statistical treatment of missing values and outliers.", ["reports/01_eda_report.html", "reports/01b_data_quality_statistics_report.html", "reports/tables/02_data_quality_log.csv", "reports/tables/02b_missing_summary.csv"]),
+    ("N3 Preprocessing and partitioning", "Split by patient; preprocessing fitted inside each fold; methods for missing values compared.", ["data/processed/splits.csv", "data/processed/splits_all.csv", "src/features.py", "reports/tables/mod15_methods_summary.csv"]),
+    ("N4 Feature engineering", "Task 1: 113 engineered features, not used by the final model. All tasks: a guard on the permitted inputs.", ["reports/02_fe_report.html", "data/processed/feature_dictionary.csv", "src/tasks.py"]),
+    ("N5 Modelling and selection", "Candidates in the order of simplicity, a selection rule fixed in advance, a lock per task.", ["models/locked_spec.json", "models/task2_los/locked_spec.json", "models/task3_medchange/locked_spec.json", "reports/03_task1_11_tuning_selection_report.html"]),
+    ("N6 Evaluation", "One evaluation per task on the test patients, with intervals; methods for class imbalance compared (task 1).", ["reports/03_task1_13_test_evaluation_report.html", "reports/task2_los/tables/test_headline.csv", "reports/task3_medchange/tables/test_headline.csv", "reports/tables/mod16_summary.csv"]),
+    ("N7 Interpretation", "Claims with their kind and the result they rest on.", ["reports/03_task1_14_interpretation_limitations_report.html", "reports/tables/mod19_claims.csv", "reports/task2_los/tables/interpretation_claims.csv", "reports/task3_medchange/tables/interpretation_claims.csv"]),
+    ("N8 Reporting", "One report per task with method, results and interpretation apart; this summary.", ["reports/03_task1_15-19_additions_report.html", "reports/04_task2_los_report.html", "reports/05_task3_medchange_report.html"]),
+]
+missing = [f for _, _, files in NODES for f in files if not (ROOT / f).exists()]
+assert not missing, f"evidence files that do not exist: {missing}"
+md_table(pd.DataFrame({"Stage": [n for n, _, _ in NODES], "What was done": [w for _, w, _ in NODES], "Evidence": ["; ".join(f"`{f}`" for f in files) for _, _, files in NODES]}), widths=[4, 7, 10])
+```
+
+The earlier stages of task 1 (exploratory analysis, feature engineering, Phases 9 to 14) each have a detailed report in `reports/`. They are the record behind the task 1 results of this document.

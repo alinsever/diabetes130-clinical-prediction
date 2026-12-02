@@ -1,0 +1,10 @@
+,VIF
+number_outpatient,1.0270790826182004
+n_active_meds,1.0717010890242196
+number_emergency,1.0837964919842533
+number_inpatient,1.1083605723232086
+number_diagnoses,1.1115928857762807
+num_lab_procedures,1.1458179024821005
+num_procedures,1.2046140442536644
+time_in_hospital,1.3673823832915077
+num_medications,1.6313275258840574

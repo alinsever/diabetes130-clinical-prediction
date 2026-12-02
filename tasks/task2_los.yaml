@@ -1,0 +1,89 @@
+# Task profile (preliminary study, B.1.2). Read by src/tasks.py.
+id: task2_los
+short: task2
+title: Length of stay, predicted at admission
+dataset: Diabetes 130-US Hospitals (UCI), Data_raw/diabetic_data.csv
+objective: Predict the length of the hospital stay in days from what is known when the patient is admitted.
+unit_of_analysis: hospital encounter
+prediction_time: at admission
+type: regression
+
+target:
+  column: time_in_hospital
+  unit: days (1 to 14)
+
+population:
+  description: All encounters. Death and hospice are not known at admission, so no encounter is excluded.
+  exclude: {}
+
+partition:
+  unit: patient_nbr
+  file: data/processed/splits_all.csv
+  design: the patients of task 1 keep their split; 80% training (five grouped folds), 20% held out
+
+# the columns that src/eda_helpers.TIMING lists as known at admission
+permitted_inputs:
+  - age
+  - gender
+  - race
+  - weight
+  - admission_type_id
+  - admission_source_id
+  - payer_code
+  - medical_specialty
+  - number_outpatient
+  - number_emergency
+  - number_inpatient
+
+forbidden_inputs:
+  encounter_id: identifier
+  patient_nbr: identifier
+  time_in_hospital: the outcome
+  readmitted: known after discharge
+  discharge_disposition_id: known at discharge
+  num_lab_procedures: accumulates during the stay
+  num_procedures: accumulates during the stay
+  num_medications: accumulates during the stay
+  number_diagnoses: entered during the stay
+  max_glu_serum: measured during the stay
+  A1Cresult: measured during the stay
+  change: decided during the stay
+  diabetesMed: decided during the stay
+  diag_1: coded at discharge
+  diag_2: coded at discharge
+  diag_3: coded at discharge
+  drug_columns: the 23 drug columns describe the treatment during the stay
+
+metrics:
+  primary: mae
+  scaled_score: mae
+  others: [rmse, r2, bias, within_1_day]
+  lower_is_better: [mae, rmse]
+
+trivial_baseline: The median length of stay of the training data as the prediction for every encounter.
+
+hazards:
+  - id: encounter_split
+    what: The data are split by encounter, so the same patient is in the training part and in the validation part.
+  - id: during_stay_counts
+    what: Counts that accumulate during the stay are used as inputs.
+    add_columns: [num_lab_procedures, num_procedures, num_medications, number_diagnoses]
+  - id: discharge_disposition
+    what: The discharge disposition, known only at discharge, is used as an input.
+    add_columns: [discharge_disposition_id]
+  - id: diagnosis_codes
+    what: The diagnosis codes, coded at discharge, are used as inputs.
+    add_columns: [diag_1, diag_2, diag_3]
+
+sensitivity:
+  - id: admitting_diagnosis
+    what: diag_1 is added as a proxy for the reason of the admission.
+    add_columns: [diag_1]
+  - id: without_deaths
+    what: Encounters that end in death are removed from the evaluation.
+    exclude:
+      discharge_disposition_id: [11, 19, 20, 21]
+
+reference_result:
+  lock: models/task2_los/locked_spec.json
+  table: reports/task2_los/tables/test_headline.csv

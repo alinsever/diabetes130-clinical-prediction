@@ -1,0 +1,11 @@
+item,locked value
+final model,"LightGBM, set A"
+feature set,set A (47 inputs)
+class weights,none
+calibration,none
+threshold,0.193737
+target flag rate,10%
+comparators,"Dummy model, LightGBM, set E, Logistic regression, set A, Logistic regression, set E, Minimal model"
+primary paired comparison,"LightGBM, set A against LightGBM, set E"
+intervals,"percentile bootstrap over patients, 1,000 replicates"
+SHA-256 of the lock,07aa24bc2716c93f692003561560fbb399510a06eee5e42fd7d041ca197542cf

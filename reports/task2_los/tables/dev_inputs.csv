@@ -1,0 +1,12 @@
+input,kind,levels,missing_share
+age,categorical,10,0.0
+gender,categorical,3,0.0
+race,categorical,6,0.02269153275345226
+weight,categorical,10,0.9687822497420021
+admission_type_id,categorical,8,0.10081576490245221
+admission_source_id,categorical,16,0.0693031598604354
+payer_code,categorical,17,0.3945402722492506
+medical_specialty,categorical,73,0.4908349304634134
+number_outpatient,numeric,37,0.0
+number_emergency,numeric,32,0.0
+number_inpatient,numeric,21,0.0

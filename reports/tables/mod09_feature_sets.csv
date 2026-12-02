@@ -1,0 +1,3 @@
+,input features,numeric,ordinal or binary,categorical,model columns after encoding,original columns kept unchanged
+A (original),47,8,0,39,202,47
+"E (engineered, selected)",80,10,51,19,168,9

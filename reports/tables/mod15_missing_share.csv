@@ -1,0 +1,11 @@
+column,missing_share,method 4 uses a model,method 5 removes it
+weight,0.9687319123235272,False,False
+payer_code,0.3954249188413821,True,True
+medical_specialty,0.489392757379772,True,True
+race,0.02281249213579284,True,False
+diag_1,0.0002264891662682135,False,False
+diag_2,0.0036615748546694514,False,False
+diag_3,0.01426881747489745,False,False
+admission_type_id,0.100787678989355,True,False
+discharge_disposition_id,0.04690842288043889,True,False
+admission_source_id,0.06878979288824018,True,False

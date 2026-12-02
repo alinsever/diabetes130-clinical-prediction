@@ -1,0 +1,24 @@
+drug,pct_active,pct_dose_up,pct_dose_down,treatment
+insulin,53.399,11.093,12.018,own 4-level feature
+metformin,20.017,1.083,0.574,own 4-level feature
+glipizide,12.766,0.769,0.545,own 4-level feature
+glyburide,10.622,0.815,0.583,own 4-level feature
+pioglitazone,7.379,0.235,0.121,own 4-level feature
+rosiglitazone,6.403,0.176,0.087,own 4-level feature
+glimepiride,5.062,0.321,0.184,own 4-level feature
+repaglinide,1.499,0.097,0.036,own 4-level feature
+nateglinide,0.69,0.023,0.01,only via counts / classes
+glyburide-metformin,0.669,0.009,0.006,only via counts / classes
+acarbose,0.316,0.01,0.004,only via counts / classes
+chlorpropamide,0.088,0.008,0.0,only via counts / classes
+miglitol,0.045,0.003,0.006,only via counts / classes
+tolazamide,0.036,0.0,0.0,only via counts / classes
+tolbutamide,0.02,0.0,0.0,only via counts / classes
+glipizide-metformin,0.015,0.0,0.0,only via counts / classes
+troglitazone,0.003,0.0,0.0,only via counts / classes
+metformin-rosiglitazone,0.003,0.0,0.0,only via counts / classes
+acetohexamide,0.001,0.0,0.0,only via counts / classes
+glimepiride-pioglitazone,0.001,0.0,0.0,only via counts / classes
+citoglipton,0.0,0.0,0.0,dropped (never prescribed)
+examide,0.0,0.0,0.0,dropped (never prescribed)
+metformin-pioglitazone,0.0,0.0,0.0,dropped (never prescribed)

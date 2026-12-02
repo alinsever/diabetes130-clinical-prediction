@@ -1,0 +1,11 @@
+set,setting,best value,searched range,position,remark
+E,num_leaves,31.0,3 to 63,inside,
+E,min_child_samples,20.0,20 to 800,lower edge,the range would have to be extended
+E,colsample_bytree,1.0,0.2 to 1,upper edge,all columns: cannot be raised
+E,reg_lambda,0.0,0 to 100,lower edge,no penalty: cannot be lowered
+E,trees,200.0,100 to 2000,inside,
+A,num_leaves,63.0,3 to 63,upper edge,the range would have to be extended
+A,min_child_samples,20.0,20 to 800,lower edge,the range would have to be extended
+A,colsample_bytree,0.35,0.2 to 1,inside,
+A,reg_lambda,0.0,0 to 100,lower edge,no penalty: cannot be lowered
+A,trees,200.0,100 to 2000,inside,

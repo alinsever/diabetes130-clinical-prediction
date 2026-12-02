@@ -1,0 +1,6 @@
+setting,best_value,searched_range,position
+num_leaves,31.0,3 to 255,inside
+min_child_samples,10.0,5 to 800,inside
+colsample_bytree,0.7,0.35 to 1,inside
+reg_lambda,20.0,0 to 100,inside
+trees,200.0,50 to 800,inside

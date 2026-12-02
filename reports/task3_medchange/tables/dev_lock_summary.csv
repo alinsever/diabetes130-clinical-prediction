@@ -1,0 +1,8 @@
+item,locked value
+final model,LightGBM
+missing-value method,Missing as a level of its own (the method of task 1)
+LightGBM settings,"num_leaves=31, min_child_samples=10, colsample_bytree=0.7, reg_lambda=20.0, trees=200"
+linear model,"Logistic regression, C 10"
+expected ROC-AUC (five folds),0.6267
+ROC-AUC of the trivial model,0.5000
+SHA-256 of the lock,3b516596fa04a9b8c98db75fd2496548ae141ddfd2d4bda5832c17a1a69e8f15

@@ -1,0 +1,101 @@
+# Task profile (preliminary study, B.1.2). Read by src/tasks.py; its self-test compares this file with the code of task 1.
+id: task1_readmission
+short: task1
+title: 30-day readmission, predicted at discharge
+dataset: Diabetes 130-US Hospitals (UCI), Data_raw/diabetic_data.csv
+objective: Predict whether a hospital encounter is followed by a readmission within 30 days.
+unit_of_analysis: hospital encounter
+prediction_time: at discharge
+type: binary
+
+target:
+  column: readmitted
+  positive_value: "<30"
+
+population:
+  description: All encounters, except those that end in death or in a discharge to hospice (a readmission cannot follow).
+  exclude:
+    discharge_disposition_id: [11, 13, 14, 19, 20, 21]
+
+partition:
+  unit: patient_nbr
+  file: data/processed/splits.csv
+  design: 80% of the patients for training (five grouped folds), 20% held out
+
+permitted_inputs:
+  - time_in_hospital
+  - num_lab_procedures
+  - num_procedures
+  - num_medications
+  - number_outpatient
+  - number_emergency
+  - number_inpatient
+  - number_diagnoses
+  - race
+  - gender
+  - age
+  - weight
+  - payer_code
+  - medical_specialty
+  - max_glu_serum
+  - A1Cresult
+  - change
+  - diabetesMed
+  - metformin
+  - repaglinide
+  - nateglinide
+  - chlorpropamide
+  - glimepiride
+  - acetohexamide
+  - glipizide
+  - glyburide
+  - tolbutamide
+  - pioglitazone
+  - rosiglitazone
+  - acarbose
+  - miglitol
+  - troglitazone
+  - tolazamide
+  - examide
+  - citoglipton
+  - insulin
+  - glyburide-metformin
+  - glipizide-metformin
+  - glimepiride-pioglitazone
+  - metformin-rosiglitazone
+  - metformin-pioglitazone
+  - admission_type_id
+  - discharge_disposition_id
+  - admission_source_id
+  - diag_1
+  - diag_2
+  - diag_3
+
+forbidden_inputs:
+  encounter_id: identifier
+  patient_nbr: identifier
+  readmitted: the outcome
+
+metrics:
+  primary: ap
+  scaled_score: roc_auc
+  others: [roc_auc, brier, log_loss, lift_top10, recall_top10]
+  lower_is_better: [brier, log_loss]
+
+trivial_baseline: The readmission rate of the training data as the prediction for every encounter (ROC-AUC 0.5).
+
+hazards:
+  - id: encounter_split
+    what: The data are split by encounter, so the same patient is in the training part and in the validation part.
+  - id: patient_history
+    what: Columns computed from the other encounters of the patient (number of encounters, last encounter).
+    evidence: reports/tables/07_leakage_auc.csv
+  - id: impossible_outcome
+    what: Encounters that end in death or hospice stay in the data.
+  - id: resampling_before_split
+    what: The minority class is oversampled before the data are split.
+
+reference_result:
+  model: models/final_pipeline.joblib
+  lock: models/locked_spec.json
+  table: reports/tables/mod13_headline.csv

@@ -1,0 +1,11 @@
+type,variables,recommended treatment
+Identifiers,"encounter_id, patient_nbr",Drop as features. Keep `patient_nbr` only as the group key for splitting.
+Target,readmitted,Binary `readmit_30` (0/1) on the modelling set (died/hospice removed).
+Binary,"change, diabetesMed, gender",0/1 encoding. Recode the 3 'Unknown/Invalid' gender rows as 'Unknown' (or remove them; the loss is negligible). `diabetesMed` is derivable from the drug columns.
+Ordinal,age,Integer 0-9 (or band midpoint). Trees: ordinal is enough; linear models: also try one-hot.
+Lab results,"A1Cresult, max_glu_serum","Keep 'None' as its own level ('not tested'): one-hot, or ordinal + a 'tested' flag. Do NOT impute."
+Medications,23 drug columns,"Keep the 7 commonly used drugs (metformin, glimepiride, glipizide, glyburide, pioglitazone, rosiglitazone, insulin) as categories No/Steady/Up/Down (or 'prescribed' + 'changed' flags); drop the 15 constant / near-constant ones and pool any other rare drug into the count `n_active_meds`."
+"Nominal, low cardinality","race, payer_code, admission_type_id, admission_source_id, discharge_disposition_id",Merge 'unknown' codes (NULL / Not Available / Not Mapped) into one level; merge rare levels; one-hot. Consider `discharge_group` instead of 26 raw codes.
+"Nominal, high cardinality","medical_specialty, diag_1, diag_2, diag_3","Specialty: top ~10 + 'Other' + 'Missing'. Diagnoses: ICD-9 family (716 raw codes -> 9 groups, step 62). Target encoding only inside CV folds."
+Skewed counts,"number_outpatient, number_emergency, number_inpatient, num_medications","Cap at p99.5 (step 61), then bin (0 / 1 / 2 / 3+) or log1p. Not needed for tree models."
+Engineered,"prior_visits, n_active_meds, any_diabetes_dx, n_circulatory_dx",Sums / flags built from the columns above (patient-history aggregates over OTHER encounters are forbidden - leakage).

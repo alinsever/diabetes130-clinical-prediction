@@ -1,0 +1,3 @@
+set,config,trees,num_leaves,min_child_samples,colsample_bytree,reg_lambda,round,AP,AP fold sd
+E,c04,200,31,20,1.0,0.0,1,0.2289207528911485,0.00500988998001328
+A,r2-11,150,127,5,0.7,1.0,2,0.23224675464142783,0.007861148113642035

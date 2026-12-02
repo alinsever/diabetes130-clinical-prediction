@@ -1,0 +1,8 @@
+id,kind,what,added_columns,mae,mae_sd,change_days,apparent_gain_as_multiple_of_the_real_gain
+correct,reference,"Permitted inputs, folds by patient.",,2.177272511826531,0.018937974254787972,0.0,0.0
+encounter_split,hazard,"The data are split by encounter, so the same patient is in the training part and in the validation part.",,2.174716460419679,0.007129656635531847,-0.002556051406851889,0.03062931887412932
+during_stay_counts,hazard,Counts that accumulate during the stay are used as inputs.,"num_lab_procedures, num_procedures, num_medications, number_diagnoses",1.727079326941979,0.019051418806861373,-0.45019318488455173,5.394692210737608
+discharge_disposition,hazard,"The discharge disposition, known only at discharge, is used as an input.",discharge_disposition_id,2.063807562972609,0.01916049620149695,-0.11346494885392167,1.3596573567211205
+diagnosis_codes,hazard,"The diagnosis codes, coded at discharge, are used as inputs.","diag_1, diag_2, diag_3",2.0291860504556802,0.012238508578482665,-0.14808646137085058,1.7745290388567068
+admitting_diagnosis,sensitivity,diag_1 is added as a proxy for the reason of the admission.,diag_1,2.082134736785842,0.011875924348295137,-0.09513777504068877,1.1400417225119175
+without_deaths,sensitivity,Encounters that end in death are removed from the evaluation (1.63% of the training encounters).,,2.1665945837540095,0.020285129955363926,-0.010677928072521325,0.1279542590464121

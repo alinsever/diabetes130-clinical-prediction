@@ -1,0 +1,33 @@
+column,n_observed,unexpected,documented_but_absent
+race,6,-,-
+gender,3,-,-
+age,10,-,-
+weight,10,-,-
+max_glu_serum,4,-,-
+A1Cresult,4,-,-
+change,2,-,-
+diabetesMed,2,-,-
+readmitted,3,-,-
+metformin,4,-,-
+repaglinide,4,-,-
+nateglinide,4,-,-
+chlorpropamide,4,-,-
+glimepiride,4,-,-
+acetohexamide,2,-,"Down, Up"
+glipizide,4,-,-
+glyburide,4,-,-
+tolbutamide,2,-,"Down, Up"
+pioglitazone,4,-,-
+rosiglitazone,4,-,-
+acarbose,4,-,-
+miglitol,4,-,-
+troglitazone,2,-,"Down, Up"
+tolazamide,3,-,Down
+examide,1,-,"Down, Steady, Up"
+citoglipton,1,-,"Down, Steady, Up"
+insulin,4,-,-
+glyburide-metformin,4,-,-
+glipizide-metformin,2,-,"Down, Up"
+glimepiride-pioglitazone,2,-,"Down, Up"
+metformin-rosiglitazone,2,-,"Down, Up"
+metformin-pioglitazone,2,-,"Down, Up"

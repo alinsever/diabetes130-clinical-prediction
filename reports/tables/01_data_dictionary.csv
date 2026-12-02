@@ -1,0 +1,51 @@
+column,group,type,meaning,valid_values_or_unit
+encounter_id,Identifier,identifier,Unique ID of the hospital encounter (1 row = 1 stay),"integer, unique"
+patient_nbr,Identifier,identifier,Unique ID of the patient (a patient can have several encounters),integer
+race,Demographic,nominal,Patient race,"Caucasian, AfricanAmerican, Hispanic, Asian, Other; ? = unknown"
+gender,Demographic,nominal,Patient gender,"Female, Male, Unknown/Invalid"
+age,Demographic,ordinal,Age group in 10-year bands,"[0-10) ... [90-100), years"
+weight,Demographic,ordinal,Weight band,"[0-25) ... >200, pounds; ? = not recorded"
+admission_type_id,Hospitalisation,nominal (coded),How the patient was admitted,"numeric code, see IDS_mapping.csv"
+discharge_disposition_id,Hospitalisation,nominal (coded),Where the patient went after discharge,"numeric code, see IDS_mapping.csv"
+admission_source_id,Hospitalisation,nominal (coded),Where the patient came from,"numeric code, see IDS_mapping.csv"
+time_in_hospital,Hospitalisation,numeric (count),Length of stay,days (1-14)
+payer_code,Hospitalisation,nominal,Insurance / payer of the stay,"short codes (e.g. MC = Medicare, SP = self-pay); ? = missing"
+medical_specialty,Hospitalisation,nominal,Specialty of the admitting physician,text label; ? = missing
+num_lab_procedures,Clinical,numeric (count),Lab tests performed during the stay,count
+num_procedures,Clinical,numeric (count),Procedures (other than lab tests) during the stay,count
+num_medications,Clinical,numeric (count),Distinct generic medications given during the stay,count
+number_outpatient,Prior utilisation,numeric (count),Outpatient visits in the year before the stay,count
+number_emergency,Prior utilisation,numeric (count),Emergency visits in the year before the stay,count
+number_inpatient,Prior utilisation,numeric (count),Inpatient visits in the year before the stay,count
+diag_1,Diagnosis,nominal (ICD-9),Primary diagnosis,"ICD-9 code (numeric, or V.. / E.. codes); ? = missing"
+diag_2,Diagnosis,nominal (ICD-9),Secondary diagnosis,ICD-9 code; ? = missing
+diag_3,Diagnosis,nominal (ICD-9),Additional secondary diagnosis,ICD-9 code; ? = missing
+number_diagnoses,Clinical,numeric (count),Number of diagnoses entered in the system,count
+max_glu_serum,Lab result,ordinal,Glucose serum test result,"None = not tested, Norm, >200, >300 (mg/dL)"
+A1Cresult,Lab result,ordinal,HbA1c test result,"None = not tested, Norm (<7%), >7, >8 (%)"
+metformin,Medication,ordinal (dose status),What happened to the dose of metformin during the stay,"No = not prescribed, Steady, Up, Down"
+repaglinide,Medication,ordinal (dose status),What happened to the dose of repaglinide during the stay,"No = not prescribed, Steady, Up, Down"
+nateglinide,Medication,ordinal (dose status),What happened to the dose of nateglinide during the stay,"No = not prescribed, Steady, Up, Down"
+chlorpropamide,Medication,ordinal (dose status),What happened to the dose of chlorpropamide during the stay,"No = not prescribed, Steady, Up, Down"
+glimepiride,Medication,ordinal (dose status),What happened to the dose of glimepiride during the stay,"No = not prescribed, Steady, Up, Down"
+acetohexamide,Medication,ordinal (dose status),What happened to the dose of acetohexamide during the stay,"No = not prescribed, Steady, Up, Down"
+glipizide,Medication,ordinal (dose status),What happened to the dose of glipizide during the stay,"No = not prescribed, Steady, Up, Down"
+glyburide,Medication,ordinal (dose status),What happened to the dose of glyburide during the stay,"No = not prescribed, Steady, Up, Down"
+tolbutamide,Medication,ordinal (dose status),What happened to the dose of tolbutamide during the stay,"No = not prescribed, Steady, Up, Down"
+pioglitazone,Medication,ordinal (dose status),What happened to the dose of pioglitazone during the stay,"No = not prescribed, Steady, Up, Down"
+rosiglitazone,Medication,ordinal (dose status),What happened to the dose of rosiglitazone during the stay,"No = not prescribed, Steady, Up, Down"
+acarbose,Medication,ordinal (dose status),What happened to the dose of acarbose during the stay,"No = not prescribed, Steady, Up, Down"
+miglitol,Medication,ordinal (dose status),What happened to the dose of miglitol during the stay,"No = not prescribed, Steady, Up, Down"
+troglitazone,Medication,ordinal (dose status),What happened to the dose of troglitazone during the stay,"No = not prescribed, Steady, Up, Down"
+tolazamide,Medication,ordinal (dose status),What happened to the dose of tolazamide during the stay,"No = not prescribed, Steady, Up, Down"
+examide,Medication,ordinal (dose status),What happened to the dose of examide during the stay,"No = not prescribed, Steady, Up, Down"
+citoglipton,Medication,ordinal (dose status),What happened to the dose of citoglipton during the stay,"No = not prescribed, Steady, Up, Down"
+insulin,Medication,ordinal (dose status),What happened to the dose of insulin during the stay,"No = not prescribed, Steady, Up, Down"
+glyburide-metformin,Medication,ordinal (dose status),What happened to the dose of glyburide-metformin during the stay,"No = not prescribed, Steady, Up, Down"
+glipizide-metformin,Medication,ordinal (dose status),What happened to the dose of glipizide-metformin during the stay,"No = not prescribed, Steady, Up, Down"
+glimepiride-pioglitazone,Medication,ordinal (dose status),What happened to the dose of glimepiride-pioglitazone during the stay,"No = not prescribed, Steady, Up, Down"
+metformin-rosiglitazone,Medication,ordinal (dose status),What happened to the dose of metformin-rosiglitazone during the stay,"No = not prescribed, Steady, Up, Down"
+metformin-pioglitazone,Medication,ordinal (dose status),What happened to the dose of metformin-pioglitazone during the stay,"No = not prescribed, Steady, Up, Down"
+change,Treatment,binary,Was any diabetes medication changed (dose or drug)?,No / Ch (changed)
+diabetesMed,Treatment,binary,Was any diabetes medication prescribed?,No / Yes
+readmitted,Target,ordinal,Days until readmission to hospital,"NO, >30, <30"

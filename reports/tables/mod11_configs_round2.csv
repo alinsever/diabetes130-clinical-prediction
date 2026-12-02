@@ -1,0 +1,15 @@
+config,num_leaves,min_child_samples,colsample_bytree,reg_lambda,note
+r2-c04,31,20,1.0,0.0,"best of the first round (c04), read again"
+r2-c13,63,20,0.35,0.0,"best of the first round (c13), read again"
+r2-01,255,5,0.2,5.0,random draw from the extended region
+r2-02,31,2,0.5,5.0,random draw from the extended region
+r2-03,127,50,0.35,20.0,random draw from the extended region
+r2-04,127,10,0.5,5.0,random draw from the extended region
+r2-05,63,5,1.0,5.0,random draw from the extended region
+r2-06,127,50,0.7,5.0,random draw from the extended region
+r2-07,511,2,1.0,1.0,random draw from the extended region
+r2-08,63,2,0.7,1.0,random draw from the extended region
+r2-09,63,50,1.0,100.0,random draw from the extended region
+r2-10,31,5,0.2,1.0,random draw from the extended region
+r2-11,127,5,0.7,1.0,random draw from the extended region
+r2-12,511,50,0.2,5.0,random draw from the extended region

@@ -1,0 +1,705 @@
+---
+title: "Tuning and Selection of the Model for 30-Day Readmission Prediction"
+subtitle: "Phase 11: LightGBM as challenger, the search on both feature sets, class weights, and the selection of the final model by the rule that was fixed in advance"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: pedregosa2011
+    type: article-journal
+    author:
+      - {family: Pedregosa, given: Fabian}
+      - {family: Varoquaux, given: Gaël}
+      - {family: Gramfort, given: Alexandre}
+      - {family: Michel, given: Vincent}
+      - {family: Thirion, given: Bertrand}
+      - {family: Grisel, given: Olivier}
+      - {family: Blondel, given: Mathieu}
+      - {family: Prettenhofer, given: Peter}
+      - {family: Weiss, given: Ron}
+      - {family: Dubourg, given: Vincent}
+      - {family: Vanderplas, given: Jake}
+      - {family: Passos, given: Alexandre}
+      - {family: Cournapeau, given: David}
+      - {family: Brucher, given: Matthieu}
+      - {family: Perrot, given: Matthieu}
+      - {family: Duchesnay, given: Édouard}
+    issued: {year: 2011}
+    title: "Scikit-learn: machine learning in Python"
+    container-title: Journal of Machine Learning Research
+    volume: 12
+    page: 2825-2830
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+  - id: cawley2010
+    type: article-journal
+    author:
+      - {family: Cawley, given: Gavin C.}
+      - {family: Talbot, given: Nicola L. C.}
+    issued: {year: 2010}
+    title: "On over-fitting in model selection and subsequent selection bias in performance evaluation"
+    container-title: Journal of Machine Learning Research
+    volume: 11
+    page: 2079-2107
+  - id: bergstra2012
+    type: article-journal
+    author:
+      - {family: Bergstra, given: James}
+      - {family: Bengio, given: Yoshua}
+    issued: {year: 2012}
+    title: "Random search for hyper-parameter optimization"
+    container-title: Journal of Machine Learning Research
+    volume: 13
+    page: 281-305
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project and load the shared code"
+import json
+import sys
+from pathlib import Path
+
+# Walk up from the current folder to the project root (the folder that contains src/features.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, colours, show
+import features as F               # cohort, feature sets, preprocessing, splits (src/features.py)
+import fe_eval                     # the fixed LightGBM of the feature-engineering stage
+import modeling as M               # cross-validation, metrics, selection rule, calibration (src/modeling.py)
+from report_helpers import env_table, md_table, num, pm, report_style, revision_table, sign, table
+
+from lightgbm import LGBMClassifier
+
+report_style()
+PROC = ROOT / "data" / "processed"
+K = {}                             # key numbers as text, filled below and used in the running text
+```
+
+```{python}
+#| label: data-checks
+#| code-summary: "Load the data and the saved results of the search; rebuild the summaries and check them"
+data = F.get_data()
+train = data.subset("train")                       # the sealed test split is never opened in this document
+X, XA, y, fold = train.X, train.X_base, train.y, train.fold
+yv = y.to_numpy()
+try:
+    data.subset("test")
+    raise AssertionError("the test split must be sealed")
+except PermissionError:
+    pass
+kinds = {"E": F.feature_kinds(F.feature_set("E_selected")), "A": F.BASELINE_KINDS}
+frames = {"E": X, "A": XA}
+prev = float(y.mean())
+SETS = ("E", "A")
+PARS = ["num_leaves", "min_child_samples", "colsample_bytree", "reg_lambda"]
+
+# --- the two rounds of the search: fold scores (cache files written by the notebook) and configurations ------------------
+s1, s2 = pd.read_csv(PROC / "model_search_lgbm.csv"), pd.read_csv(PROC / "model_search_lgbm_round2.csv")
+c1, c2 = table("mod11_configs").set_index("config"), table("mod11_configs_round2").set_index("config")
+CP1, CP2 = sorted(s1["trees"].unique()), sorted(s2["trees"].unique())
+anchors = [c.removeprefix("r2-") for c in c2.index if c.removeprefix("r2-") in c1.index]      # first-round bests that were read again
+for a in anchors:                                                                              # the two rounds agree where they overlap
+    for t in SETS:
+        for k in sorted(set(CP1) & set(CP2)):
+            one = s1[(s1["set"] == t) & (s1["config"] == a) & (s1["trees"] == k)].set_index("fold")["ap"]
+            two = s2[(s2["set"] == t) & (s2["config"] == f"r2-{a}") & (s2["trees"] == k)].set_index("fold")["ap"]
+            assert np.allclose(one, two, atol=1e-12), "the two rounds of the search disagree"
+s2u = s2.assign(config=s2["config"].map(lambda c: c.removeprefix("r2-") if c.removeprefix("r2-") in anchors else c))
+s2u = s2u[~(s2u["config"].isin(anchors) & s2u["trees"].isin(CP1))]
+search = pd.concat([s1.assign(round=1), s2u.assign(round=2)], ignore_index=True)
+assert not search.duplicated(["set", "config", "trees", "fold"]).any()
+CFG = pd.concat([c1, c2[~c2.index.map(lambda c: c.removeprefix("r2-") in anchors)]])[PARS]
+
+
+def summarise(tab):
+    out = tab.groupby(["set", "config", "trees"])[M.METRICS].agg(["mean", "std"])
+    out.columns = [f"{m}{'' if s == 'mean' else '_sd'}" for m, s in out.columns]
+    return out.reset_index()
+
+
+SUM1, SUM2, SUM = summarise(s1), summarise(s2), summarise(search)
+best_of = lambda tab: {t: tab[tab["set"] == t].sort_values("ap", ascending=False).iloc[0] for t in SETS}
+per_config = lambda tab: tab.loc[tab.groupby(["set", "config"])["ap"].idxmax()]
+B1, B = best_of(SUM1), best_of(SUM)
+PC1, PC = per_config(SUM1), per_config(SUM)
+N_CAND = int(SUM.groupby("set").size().iloc[0])
+saved_best = table("mod11_best").set_index("set")
+for t in SETS:
+    assert B[t]["config"] == saved_best.loc[t, "config"] and int(B[t]["trees"]) == int(saved_best.loc[t, "trees"]) and abs(B[t]["ap"] - saved_best.loc[t, "AP"]) < 1e-12, \
+        "the best candidate rebuilt from the fold scores differs from the one saved by the notebook"
+fs_search = lambda t, c, k: search[(search["set"] == t) & (search["config"] == c) & (search["trees"] == k)].set_index("fold")[M.METRICS]
+cfg_of = lambda b: {p: (int(CFG.loc[b["config"], p]) if p in ("num_leaves", "min_child_samples") else float(CFG.loc[b["config"], p])) for p in PARS}
+
+# --- shortlist, extra partitions and the chain of the selection rule ---------------------------------------------------------
+FS = table("mod11_fold_scores")
+sc = lambda cand, part="saved folds": FS[(FS["candidate"] == cand) & (FS["partition"] == part)].set_index("fold")[M.METRICS]
+ORDER = ["Dummy model", "Minimal model", "Logistic regression, set E", "Logistic regression, set A", "LightGBM, set E", "LightGBM, set A"]
+DUMMY, MINI, LR_E, LR_A, GB_E, GB_A = ORDER
+EXP = [f"extra, seed {s}" for s in M.EXTRA_SEEDS]
+SAVED = {c: sc(c) for c in ORDER}
+EX = {c: [sc(c, p) for p in EXP] for c in ORDER}
+chain, selected = M.challenge_chain(ORDER, SAVED, EX)
+saved_chain = table("mod11_chain")
+assert np.allclose(saved_chain["AP gain, saved folds"], chain["gain"], atol=1e-12) and list(saved_chain["outcome"].str.startswith("challenger")) == list(chain["replaces"])
+sel = json.loads((ROOT / "models" / "selected_candidate.json").read_text(encoding="utf-8"))
+assert sel["candidate"] == selected, "the selected candidate differs from the result of the chain"
+for t, name in (("E", GB_E), ("A", GB_A)):         # the tuned candidates of the shortlist are the best candidates of the search
+    assert np.allclose(SAVED[name].to_numpy(), fs_search(t, B[t]["config"], int(B[t]["trees"])).to_numpy(), atol=1e-9)
+
+# --- consistency check with a new fit: the tuned model of the selected feature set, one fold ------------------------------------
+oof = pd.read_csv(PROC / "model_oof.csv.gz")
+assert (oof["encounter_id"].to_numpy() == train.cohort["encounter_id"].to_numpy()).all() and (oof["readmit_30"].to_numpy() == yv).all()
+ts = sel["feature_set"]
+base = {**fe_eval.make_model("lgbm").get_params(), "class_weight": None, "n_jobs": 8}
+tuned = LGBMClassifier(**{**base, **cfg_of(B[ts]), "n_estimators": int(B[ts]["trees"])})
+tr, va = fold != 0, fold == 0
+prep = F.make_preprocessor(kinds[ts]).fit(frames[ts].loc[tr, list(kinds[ts])])
+p_new = tuned.fit(prep.transform(frames[ts].loc[tr, list(kinds[ts])]), yv[tr]).predict_proba(prep.transform(frames[ts].loc[va, list(kinds[ts])]))[:, 1]
+assert np.allclose(p_new, oof.loc[va, f"lgbm_{ts}"].to_numpy(), atol=1e-9), "a new fit of the selected model differs from its saved out-of-fold predictions"
+# a longer model, cut off at the selected number of trees, gives the same predictions (the basis of the read-out at several numbers of trees)
+longer = LGBMClassifier(**{**base, **cfg_of(B[ts]), "n_estimators": 2 * int(B[ts]["trees"])}).fit(prep.transform(frames[ts].loc[tr, list(kinds[ts])]), yv[tr])
+cut_diff = float(np.abs(longer.predict_proba(prep.transform(frames[ts].loc[va, list(kinds[ts])]), num_iteration=int(B[ts]["trees"]))[:, 1] - p_new).max())
+assert cut_diff < 1e-12, "a model cut off after k trees differs from a model trained with k trees"
+for t, name in (("E", GB_E), ("A", GB_A)):
+    again = pd.DataFrame([M.score_all(yv[fold == k], oof.loc[fold == k, f"lgbm_{t}"].to_numpy()) for k in range(5)])
+    assert np.allclose(again[M.METRICS].to_numpy(), SAVED[name].to_numpy(), atol=1e-9), "out-of-fold predictions and fold scores disagree"
+```
+
+```{python}
+#| label: analysis
+#| code-summary: "Comparisons used in the text, each with a check of the statement it supports"
+p10 = table("mod10_fold_scores")
+START = {t: fs_search(t, "c00", 300) for t in SETS}                                   # configuration of the feature-engineering stage, no class weights
+G_START = {t: M.paired_gain(SAVED[LR_E if t == "E" else LR_A], START[t]) for t in SETS}
+G_TUNE = {t: M.paired_gain(START[t], SAVED[GB_E if t == "E" else GB_A]) for t in SETS}
+G_ROUND = {t: M.paired_gain(fs_search(t, B1[t]["config"], int(B1[t]["trees"])), SAVED[GB_E if t == "E" else GB_A]) for t in SETS}
+
+
+def edges(best, ranges):
+    out = []
+    for t in SETS:
+        for p, levels in ranges.items():
+            v = float(best[t]["trees"]) if p == "trees" else float(CFG.loc[best[t]["config"], p])
+            natural = (p == "colsample_bytree" and v == 1.0) or (p == "reg_lambda" and v == 0.0)
+            if v in (min(levels), max(levels)) and not natural:
+                out.append((t, p, v))
+    return out
+
+
+R1 = {**{p: sorted(c1[p].unique()) for p in PARS}, "trees": CP1}
+RALL = {**{p: sorted(set(c1[p]) | set(c2[p])) for p in PARS}, "trees": sorted(set(CP1) | set(CP2))}
+EDGE1, EDGE = edges(B1, R1), edges(B, RALL)
+top5 = lambda pc, t: pc[pc["set"] == t].sort_values("ap", ascending=False).head(5)
+SPREAD = {t: float(top5(PC, t)["ap"].max() - top5(PC, t)["ap"].min()) for t in SETS}
+ref = {t: SAVED[LR_E if t == "E" else LR_A]["ap"].mean() for t in SETS}
+below = SUM1[SUM1["ap"] < SUM1["set"].map(ref)]
+leaves1 = below["config"].map(lambda c: int(c1.loc[c, "num_leaves"]))
+below_big, below_small = int(((leaves1 >= 31) & (below["trees"] >= 1000)).sum()), int(((leaves1 <= 7) & (below["trees"] <= 300)).sum())
+effect = table("mod11_setting_effects").groupby("setting")["spread of the level means"].mean().sort_values(ascending=False)
+rank_corr = float(PC1.pivot(index="config", columns="set", values="ap").corr(method="spearman").loc["A", "E"])
+
+# class weights
+cw = table("mod11_class_weights").set_index(["set", "class weights"])
+cal_w = table("mod11_class_weights_calibration")
+G_W = {t: M.paired_gain(SAVED[GB_E if t == "E" else GB_A], sc(f"LightGBM, set {t}, balanced class weights")) for t in SETS}
+w9 = table("mod09_weights_demo").set_index(["model", "class weights"])["AP gain of the weights"]
+w10 = table("mod10_class_weights").set_index(["set", "class weights"])["AP gain of weights"]
+ALL_W = [float(w9.loc[("Logistic regression", "balanced")]), float(w10.loc[("A", "balanced")]), float(w9.loc[("LightGBM", "balanced")]), G_W["E"]["gain"], G_W["A"]["gain"]]
+
+# original against engineered features, for LightGBM
+AE = {m: M.paired_gain(SAVED[GB_E], SAVED[GB_A], m) for m in ("ap", "roc_auc", "brier", "log_loss", "lift_top10")}
+AE_EX = {m: [M.paired_gain(EX[GB_E][i], EX[GB_A][i], m) for i in range(2)] for m in AE}
+D15 = np.concatenate([(SAVED[GB_A]["ap"] - SAVED[GB_E]["ap"]).to_numpy()] + [(EX[GB_A][i]["ap"] - EX[GB_E][i]["ap"]).to_numpy() for i in range(2)])
+R15 = np.concatenate([(SAVED[GB_A]["roc_auc"] - SAVED[GB_E]["roc_auc"]).to_numpy()] + [(EX[GB_A][i]["roc_auc"] - EX[GB_E][i]["roc_auc"]).to_numpy() for i in range(2)])
+by_cfg = PC.pivot(index="config", columns="set", values="ap")
+by_cfg["d"] = by_cfg["A"] - by_cfg["E"]
+top10 = by_cfg.assign(mean=by_cfg[["A", "E"]].mean(axis=1)).sort_values("mean", ascending=False).head(10)
+opt9 = float(table("mod09_selection_optimism").set_index("model").loc["LightGBM", "E minus D"])
+
+# first encounters, recomputed from the out-of-fold predictions
+first = F.first_encounter_mask(train.cohort).to_numpy()
+COL = {MINI: "minimal_lr", LR_E: "lr_E", LR_A: "lr_A", GB_E: "lgbm_E", GB_A: "lgbm_A"}
+FIRST = {c: pd.DataFrame([M.score_all(yv[(fold == k) & first], oof.loc[(fold == k) & first, col].to_numpy()) for k in range(5)]) for c, col in COL.items()}
+saved_first = table("mod11_first_encounters").set_index("candidate")
+assert all(abs(FIRST[c]["ap"].mean() - saved_first.loc[c, "AP, first encounters"]) < 1e-9 for c in COL)
+F_AE, F_GB = M.paired_gain(FIRST[GB_E], FIRST[GB_A]), M.paired_gain(FIRST[LR_E], FIRST[GB_E])
+
+row = lambda cand: chain[chain["challenger"] == cand].iloc[0]
+c_lrA, c_gbE, c_gbA = row(LR_A), row(GB_E), row(GB_A)
+
+# --- the statements of the text, checked -------------------------------------------------------------------------------------
+assert selected == GB_A, "the text describes the selection of LightGBM on set A"
+assert EDGE1 and not EDGE, "the text says: edges after the first round, none after the second"
+assert {(t, p) for t, p, _ in EDGE1} == {("E", "min_child_samples"), ("A", "min_child_samples"), ("A", "num_leaves")}, "the text names the edges of the first round"
+assert B["E"]["config"] == B1["E"]["config"] and B["A"]["config"] != B1["A"]["config"], "the text says: set E unchanged by the second round, set A changed"
+assert not (G_ROUND["A"]["folds_better"] >= 4 and G_ROUND["A"]["gain"] > G_ROUND["A"]["se"]), "the text says that the gain of the second round for set A is not consistent"
+assert all(g["folds_better"] == 5 for g in G_START.values()) and all(g["folds_better"] == 5 for g in G_TUNE.values())
+assert all(v < 0 for v in ALL_W) and all(g["folds_better"] == 0 for g in G_W.values()), "the text says that class weights lowered the average precision in every comparison"
+assert c_gbE["replaces"] and c_gbA["replaces"] and not c_lrA["replaces"] and c_lrA["a"] and not c_lrA["b"]
+assert AE["ap"]["gain"] > 0 and abs(AE["roc_auc"]["gain"]) < AE["roc_auc"]["se"] and all(g["gain"] < 0 for g in AE_EX["roc_auc"]), "the text says: advantage in AP, none in ROC-AUC"
+assert int((top10["d"] > 0).sum()) == 10, "the text says that set A is ahead in all of the ten best configurations"
+assert F_AE["gain"] > 0 and F_AE["folds_better"] < 4, "the text says: same sign on first encounters, less consistent"
+assert all(SAVED[c]["ap"].mean() < SAVED[d]["ap"].mean() and FIRST[c]["ap"].mean() < FIRST[d]["ap"].mean() for c, d in zip(list(COL)[:-1], list(COL)[1:])), "the text says: same order on first encounters"
+
+revlog = revision_table("11")
+rev_main = revlog[revlog["severity"].isin(["Error", "Inaccuracy", "Omission", "Deviation"])]      # the points that changed a number or a statement, and the deviations
+cols_txt = lambda v: "all columns available to every tree" if v == 1 else f"{v:g} of the columns per tree"
+desc = lambda b: (f"{int(CFG.loc[b['config'], 'num_leaves'])} leaves, at least {int(CFG.loc[b['config'], 'min_child_samples'])} encounters per leaf, "
+                  f"{cols_txt(CFG.loc[b['config'], 'colsample_bytree'])}, an L2 penalty of {CFG.loc[b['config'], 'reg_lambda']:g} and {int(b['trees'])} trees")
+D44 = D15[5:10]                                                 # the five folds of the first additional partition
+rest44 = float((D44.sum() - D44.max()) / 4)                     # its mean gain without its largest fold
+assert D44.mean() > 0 and abs(rest44) < 0.001, "the text says that the gain on the first additional partition is carried by one fold"
+K.update({
+    "ap_lrE": num(SAVED[LR_E]["ap"].mean()), "ap_lrA": num(SAVED[LR_A]["ap"].mean()), "ap_gbE": num(SAVED[GB_E]["ap"].mean()), "ap_gbA": num(SAVED[GB_A]["ap"].mean()),
+    "sd_gbE": num(SAVED[GB_E]["ap"].std()), "sd_gbA": num(SAVED[GB_A]["ap"].std()), "roc_gbA": num(SAVED[GB_A]["roc_auc"].mean()), "roc_gbE": num(SAVED[GB_E]["roc_auc"].mean()),
+    "start_E": num(START["E"]["ap"].mean()), "start_A": num(START["A"]["ap"].mean()), "gstart_E": sign(G_START["E"]["gain"]), "gstart_A": sign(G_START["A"]["gain"]),
+    "b1_E": num(B1["E"]["ap"]), "b1_A": num(B1["A"]["ap"]), "desc1_E": desc(B1["E"]), "desc1_A": desc(B1["A"]), "desc_E": desc(B["E"]), "desc_A": desc(B["A"]),
+    "n1": str(len(SUM1) // 2), "n_cand": str(N_CAND), "n_cfg1": str(len(c1)), "n_cfg2": str(len(c2)), "n_cfg": str(len(CFG)), "n_anchor": str(len(anchors)),
+    "spread_E": num(SPREAD["E"]), "spread_A": num(SPREAD["A"]), "rank_corr": f"{rank_corr:.2f}",
+    "n_below": str(len(below)), "below_big": str(below_big), "below_small": str(below_small),
+    "eff_top": effect.index[0], "eff_top_v": num(effect.iloc[0]), "eff_low": effect.index[-1], "eff_low_v": num(effect.iloc[-1]),
+    "ground_A": sign(G_ROUND["A"]["gain"]), "ground_A_se": num(G_ROUND["A"]["se"]), "ground_A_fb": str(G_ROUND["A"]["folds_better"]),
+    "gtune_E": sign(G_TUNE["E"]["gain"]), "gtune_A": sign(G_TUNE["A"]["gain"]), "gtune_E_se": num(G_TUNE["E"]["se"]), "gtune_A_se": num(G_TUNE["A"]["se"]),
+    "w_E": sign(G_W["E"]["gain"]), "w_A": sign(G_W["A"]["gain"]), "w_mean": f"{cw.loc[('A', 'balanced'), 'mean predicted probability']:.3f}", "u_mean": f"{cw.loc[('A', 'none'), 'mean predicted probability']:.3f}",
+    "w_brier": f"{cw.loc[('A', 'balanced'), 'Brier score']:.3f}", "u_brier": f"{cw.loc[('A', 'none'), 'Brier score']:.3f}", "prev": f"{prev:.3f}", "n_w": str(len(ALL_W)),
+    "slope_A": f"{cw.loc[('A', 'none'), 'calibration slope']:.2f}",
+    "g_gbE": sign(c_gbE["gain"]), "se_gbE": num(c_gbE["se"]), "fb_gbE": str(c_gbE["folds_better"]), "ex_gbE": f"{sign(c_gbE['extra_gains'][0])} and {sign(c_gbE['extra_gains'][1])}",
+    "g_gbA": sign(c_gbA["gain"]), "se_gbA": num(c_gbA["se"]), "fb_gbA": str(c_gbA["folds_better"]), "ex_gbA": f"{sign(c_gbA['extra_gains'][0])} and {sign(c_gbA['extra_gains'][1])}",
+    "g_lrA": sign(c_lrA["gain"]), "se_lrA": num(c_lrA["se"]), "fb_lrA": str(c_lrA["folds_better"]), "ex_lrA": f"{sign(c_lrA['extra_gains'][0])} and {sign(c_lrA['extra_gains'][1])}",
+    "ex_ap_A": f"{num(EX[GB_A][0]['ap'].mean())} and {num(EX[GB_A][1]['ap'].mean())}", "n15": str(int((D15 > 0).sum())), "n15_roc": str(int((R15 > 0).sum())),
+    "n44": str(int((D44 > 0).sum())), "max44": sign(float(D44.max())), "rest44": sign(rest44), "share_gain": f"{c_gbA['gain'] / c_gbE['gain'] * 100:.0f}", "cut_diff": f"{cut_diff:.0e}" if cut_diff else "0",
+    "n_med": str(len(MED_COLS)),
+    "roc_AE": sign(AE["roc_auc"]["gain"]), "n_cfg_A": str(int((by_cfg["d"] > 0).sum())), "n_cfg_all": str(len(by_cfg)), "med10": sign(float(top10["d"].median())), "opt9": sign(opt9),
+    "first_share": f"{first.mean() * 100:.0f}", "first_rate": f"{yv[first].mean() * 100:.1f}", "rate": f"{prev * 100:.1f}",
+    "f_AE": sign(F_AE["gain"]), "f_AE_se": num(F_AE["se"]), "f_AE_fb": str(F_AE["folds_better"]), "f_GB": sign(F_GB["gain"]), "f_GB_fb": str(F_GB["folds_better"]),
+    "recall_A": f"{SAVED[GB_A]['recall_top10'].mean() * 100:.1f}", "recall_lr": f"{SAVED[LR_E]['recall_top10'].mean() * 100:.1f}", "lift_A": f"{SAVED[GB_A]['lift_top10'].mean():.2f}",
+    "n_inputs": str(len(kinds["A"])), "n_rev": str(len(revlog)), "n_rev_fixed": str(int((revlog["status"] == "Fixed").sum())),
+    **{f"n_rev_{k}": str(int((revlog["severity"] == v).sum())) for k, v in {"ok": "Check passed", "inacc": "Inaccuracy", "clar": "Clarity", "dev": "Deviation", "err": "Error", "om": "Omission"}.items()},
+})
+assert (K["n_rev_err"], K["n_rev_om"]) == ("1", "1"), "the text of the revision section describes one error and one omission"
+```
+
+# Summary {.unnumbered}
+
+This report describes Phase 11 of the modelling stage: the training and tuning of the challenger to logistic regression, and the selection of the final model. I tuned LightGBM with the same search on both feature sets. I compared class weights for the tuned configurations. I applied the selection rule that was fixed in Phase 9 to the six candidates, with its confirmation on two additional fold partitions. The test split stayed sealed. The document computes counts, tables and figures when it is rendered. It uses the project code and the results that the notebook of the phase saved (@sec-origin). The code behind each result is available under "Show code".
+
+* **LightGBM compared with logistic regression.** The tuned LightGBM has an average precision of `{python} K["ap_gbE"]` on the engineered set E. Logistic regression has `{python} K["ap_lrE"]`. The gain is `{python} K["g_gbE"]` in `{python} K["fb_gbE"]` of 5 folds, and both additional partitions confirm it (@sec-chain).
+* **The search.** A first round had `{python} K["n_cfg1"]` configurations, and each was read at eight numbers of trees. Its best candidates were at the edge of two search ranges. I therefore added a second round with extended ranges in the revision. After it, the best candidates are inside each range. In total, `{python} K["n_cand"]` candidates were scored for each feature set (@sec-search).
+* **Class weights.** Balanced class weights change the average precision of the tuned LightGBM by `{python} K["w_E"]` (set E) and `{python} K["w_A"]` (set A). They increase its mean predicted probability to `{python} K["w_mean"]`. In each of the `{python} K["n_w"]` comparisons of the stage, the weights decreased the average precision. The final model has no class weights (@sec-weights).
+* **Original compared with engineered features.** For LightGBM, the original set A has `{python} K["ap_gbA"]`. This is `{python} K["g_gbA"]` above set E, in `{python} K["fb_gbA"]` of 5 folds and on both additional partitions. Set A has the higher average precision in `{python} K["n_cfg_A"]` of the `{python} K["n_cfg_all"]` configurations of the search. The ROC-AUC of the two sets is not different (@sec-features).
+* **Selected model.** The rule selects LightGBM on the `{python} K["n_inputs"]` original features, without class weights: `{python} K["desc_A"]`. Its average precision is `{python} K["ap_gbA"]` ± `{python} K["sd_gbA"]` on the saved folds and `{python} K["ex_ap_A"]` on the additional partitions (@sec-selected).
+* **Revision.** I checked the phase before I wrote this report. The most important correction added the second round of the search. It did not change the outcome of the selection (@sec-revision).
+
+# Scope and methods {#sec-method}
+
+## Position of this phase
+
+The task is to predict, at discharge, if a patient with diabetes is readmitted to hospital within 30 days [@strack2014]. Phase 9 fixed the experimental set-up and the selection rule. Phase 10 trained the baselines. After Phase 10, the logistic regression on set E held the place of the selected model provisionally (average precision `{python} K["ap_lrE"]`). Phase 11 agrees with steps 10 to 14 of the modelling plan (@tbl-steps).
+
+```{python}
+#| label: tbl-steps
+#| tbl-cap: "Steps of Phase 11 and their status."
+md_table(pd.DataFrame([
+    ("10", "A gradient-boosted tree model as the main challenger to logistic regression.", "As planned (LightGBM).", "@sec-search"),
+    ("11", "Both feature sets compared with this model on the same folds.", "Changed: both sets are tuned with the same search. Settings found on one set therefore do not favour the other set.", "@sec-search"),
+    ("12", "A small set of hyperparameters tuned by cross-validated average precision.", "Changed: a second round with extended ranges was added, because the best candidates of the first round were at the edge of two ranges.", "@sec-round2"),
+    ("13", "Class weighting or resampling compared with an unweighted model.", "Changed: no class weights by default. The weights are compared for the tuned configurations. No resampling.", "@sec-weights"),
+    ("14", "Average performance and variation across folds. Selection before the test split is opened.", "As planned, by the rule of step 5b, with the confirmation on two additional fold partitions.", "@sec-selection"),
+], columns=["Step", "Content", "Status", "Section"]), widths=[0.6, 4.4, 5.6, 1.3])
+```
+
+## The challenger and the search
+
+LightGBM [@ke2017] builds many small decision trees in sequence. Each tree corrects the errors of the trees before it. Logistic regression cannot represent thresholds and interactions unless they are engineered by hand. LightGBM can. The learning rate was fixed at 0.03, as in the feature-engineering stage. Each tree is grown on a random 80% of the encounters, and no class weights are used. I searched four settings that control the size of a tree and its regularisation with random search [@bergstra2012], together with the number of trees (@tbl-space). The preprocessing is that of the earlier phases. It is fitted on the training part of each fold [@pedregosa2011].
+
+```{python}
+#| label: tbl-space
+#| tbl-cap: "The search space of the two rounds. The second round was added in the revision."
+lv = lambda vals: ", ".join(f"{v:g}" for v in sorted(vals))
+md_table(pd.DataFrame([
+    ("`num_leaves`", "Size of one tree.", lv(c1["num_leaves"].unique()), "31, 63, 127, 255, 511"),
+    ("`min_child_samples`", "Smallest number of encounters in a leaf.", lv(c1["min_child_samples"].unique()), "2, 5, 10, 20, 50"),
+    ("`colsample_bytree`", "Share of the columns that a tree can use.", lv(c1["colsample_bytree"].unique()), "unchanged"),
+    ("`reg_lambda`", "L2 penalty on the leaf values.", lv(c1["reg_lambda"].unique()), "unchanged"),
+    ("Number of trees", "Length of the boosting sequence.", lv(CP1), lv(CP2)),
+    ("Configurations", "Combinations of the four settings.", f"{len(c1)}: that of the feature-engineering stage and {len(c1) - 1} random draws", f"{len(c2)}: the {len(anchors)} best of the first round and {len(c2) - len(anchors)} random draws"),
+], columns=["Setting", "Meaning", "First round", "Second round"]), widths=[2.2, 3.4, 3.6, 3.6])
+```
+
+Each configuration is fitted one time with the largest number of trees. Then it is read at each number of trees of its round. A boosted model that is stopped after *k* trees is exactly the model that is trained with *k* trees. The notebook confirms this on one fold. When the document is rendered, it repeats the check for the selected model (largest difference `{python} K["cut_diff"]`). The read-outs therefore cost one fit, and each pair of a configuration and a number of trees is a candidate of its own. This is not early stopping. No number of trees is chosen inside a fold, and each candidate is scored on all five folds. Both feature sets used the same configurations and numbers of trees. This gives `{python} K["n_cand"]` candidates for each set. In a model family, the rule selects the candidate with the highest mean average precision on the saved folds.
+
+## Origin of the numbers {#sec-origin}
+
+The two rounds of the search took 52 and 23 minutes. They were computed in the first and the second run of the notebook (`notebooks/03_task1_readmission/mod_11_tuning_selection.ipynb`). They are kept in two cache files. The notebook reads these files again only if the configurations, the numbers of trees, the model settings, the data and the package versions are unchanged. This document reads the same files. From them, it rebuilds the summaries, the best candidate of each set and the checks of the search ranges. It also recomputes the chain of the selection rule from the saved fold scores, and the scores on first encounters from the saved out-of-fold predictions. Two fits connect the saved results to the code. Each run of the notebook fits the tuned model again, and the result must be equal to its read-out in the search. When this document is rendered, a new fit of the selected model on one fold gives its saved out-of-fold predictions again.
+
+# The search {#sec-search}
+
+## Starting point
+
+Before any tuning, LightGBM with the settings of the feature-engineering stage and without class weights has an average precision of `{python} K["start_E"]` on set E and `{python} K["start_A"]` on set A. Compared with the tuned logistic regression on the same feature set, this is a gain of `{python} K["gstart_E"]` and `{python} K["gstart_A"]`, in all five folds for both sets. The fold scores on set E are identical to those of the same model in Phase 9.
+
+## First round
+
+```{python}
+#| label: fig-round1
+#| fig-cap: "First round of the search: mean average precision of the 20 configurations (grey lines) at eight numbers of trees, for each feature set. Dashed line: logistic regression on the same feature set."
+#| fig-alt: "Two panels with twenty grey lines each. Most lines increase to a maximum between 200 and 750 trees and then decrease. A few decrease quickly. In each panel, the blue line of the best configuration has its maximum at 200 trees. There, it is above the orange line of the configuration of the feature-engineering stage. For most numbers of trees, most lines are above the dashed line of logistic regression."
+def trees_figure(tab, cps, best, orange, orange_label):
+    fig, axes = plt.subplots(1, 2, figsize=(8.5, 3.1), sharey=True)
+    for ax, t in zip(axes, SETS):
+        part = tab[tab["set"] == t]
+        for cfg, g in part.groupby("config"):
+            ax.plot(range(len(cps)), g.sort_values("trees")["ap"], color=GREY, lw=0.9, zorder=1)
+        for cfg, col, lab in ((orange(t), ORANGE, orange_label), (best[t]["config"], BLUE, "best configuration of the set")):
+            g = part[part["config"] == cfg].sort_values("trees")
+            ax.plot(range(len(cps)), g["ap"], color=col, lw=2, marker="o", ms=3.5, label=lab, zorder=3)
+        ax.scatter([cps.index(int(best[t]["trees"]))], [best[t]["ap"]], s=110, facecolor="none", edgecolor=RED, lw=1.6, zorder=4, label="best candidate")
+        ax.axhline(ref[t], color="#333", ls="--", lw=1, label="logistic regression")
+        ax.set_xticks(range(len(cps)))
+        ax.set_xticklabels(cps, fontsize=8)
+        ax.set_xlabel("number of trees")
+        ax.set_title(f"Set {t}")
+        ax.grid(axis="x", visible=False)
+    axes[0].set_ylabel("average precision")
+    axes[0].set_ylim(max(tab["ap"].min(), ref["E"] - 0.012), tab["ap"].max() + 0.002)
+    h, l = axes[0].get_legend_handles_labels()
+    fig.legend(h, l, frameon=False, loc="lower center", ncol=4, fontsize=8.5, bbox_to_anchor=(0.5, -0.09))
+    plt.tight_layout()
+    show()
+
+
+trees_figure(SUM1, CP1, B1, lambda t: "c00", "configuration of the feature-engineering stage")
+```
+
+The best candidate of the first round has `{python} K["desc1_E"]` for set E (average precision `{python} K["b1_E"]`) and `{python} K["desc1_A"]` for set A (`{python} K["b1_A"]`) (@fig-round1). The two feature sets agree on which configurations are good. The rank correlation of the configurations between the sets is `{python} K["rank_corr"]`. Of the `{python} K["n1"]` candidates of a set, some score below the logistic regression on the same feature set (`{python} K["n_below"]` over both sets). `{python} K["below_big"]` of them are large trees (31 or more leaves) read at 1,000 or more trees. These overfit. `{python} K["below_small"]` are small trees (7 or fewer leaves) read at 300 or fewer trees. These have not learned enough.
+
+```{python}
+#| label: fig-settings
+#| fig-cap: "First round: average precision of each configuration, at its own best number of trees, by the value of each of the four settings."
+#| fig-alt: "Four panels of dots, one for each setting. In the first panel, the dots increase from the smallest to the largest tree size. In the second panel, they decrease from the smallest to the largest leaf size. In the third and fourth panels, there is no clear trend, but the smallest share of columns gives low values."
+fig, axes = plt.subplots(1, 4, figsize=(8.5, 2.6), sharey=True)
+for ax, p in zip(axes, PARS):
+    levels = sorted(c1[p].unique())
+    for off, (t, col) in zip((-0.13, 0.13), (("E", BLUE), ("A", "#6B7785"))):
+        part = PC1[PC1["set"] == t]
+        ax.scatter([levels.index(c1.loc[c, p]) + off for c in part["config"]], part["ap"], color=col, alpha=0.75, s=14, label=f"set {t}")
+    ax.set_xticks(range(len(levels)))
+    ax.set_xticklabels([f"{v:g}" for v in levels], fontsize=7.5)
+    ax.set_xlabel(p, fontsize=8.5)
+    ax.grid(axis="x", visible=False)
+axes[0].set_ylabel("average precision")
+axes[0].legend(frameon=False, loc="upper left", fontsize=8)
+plt.tight_layout()
+show()
+```
+
+Of the four settings, `{python} K["eff_top"]` changes the result most. The mean average precision of its levels differs by `{python} K["eff_top_v"]`, averaged over the two feature sets. For `{python} K["eff_low"]`, the difference is `{python} K["eff_low_v"]` (@fig-settings). Larger trees with smaller leaves score better, and the first round stops where they stop. For both feature sets, its best candidates have the smallest leaf size that was searched (20 encounters). For set A, they also have the largest tree size (63 leaves). As in Phase 10, a best value at the edge of a range shows only that the range ended too early.
+
+## Second round {#sec-round2}
+
+I therefore added a second round in the revision (@sec-revision). It searches the region where the best candidates of the first round are, extended past its edges. It uses tree sizes up to 511 leaves, leaf sizes down to 2 encounters and a finer grid of numbers of trees between 50 and 600 (@tbl-space). Its `{python} K["n_cfg2"]` configurations are the best configuration of each feature set from the first round, read again at the finer numbers of trees, and random draws from the combinations that were not tried. Where the two rounds overlap, they give identical fold scores.
+
+```{python}
+#| label: fig-round2
+#| fig-cap: "Second round of the search: mean average precision of the 14 configurations (grey lines) at eight numbers of trees between 50 and 600."
+#| fig-alt: "Two panels with fourteen grey lines each. The upper lines are flat between 100 and 300 trees. In the panel of set E, the best configuration is the best of the first round, with its maximum at 200 trees. In the panel of set A, a new configuration is a little above the best of the first round at 50 to 150 trees."
+trees_figure(SUM2, CP2, best_of(SUM2), lambda t: f"r2-{B1[t]['config']}", "best configuration of the first round")
+```
+
+```{python}
+#| label: tbl-top
+#| tbl-cap: "The five best configurations of each feature set over both rounds, each at its best number of trees (mean ± standard deviation over the five saved folds)."
+rows = []
+for t in SETS:
+    for i, (_, r) in enumerate(top5(PC, t).iterrows(), 1):
+        rows.append((f"Set {t}" if i == 1 else "", i, "second" if r["config"].startswith("r2-") else "first", int(CFG.loc[r["config"], "num_leaves"]), int(CFG.loc[r["config"], "min_child_samples"]),
+                     f"{CFG.loc[r['config'], 'colsample_bytree']:g}", f"{CFG.loc[r['config'], 'reg_lambda']:g}", int(r["trees"]), pm(r["ap"], r["ap_sd"]), num(r["roc_auc"])))
+md_table(pd.DataFrame(rows, columns=["Feature set", "Rank", "Round", "Leaves", "Smallest leaf", "Columns per tree", "L2 penalty", "Trees", "Average precision", "ROC-AUC"]),
+         widths=[1.3, 0.7, 1, 0.9, 1.2, 1.3, 1.1, 0.8, 2.2, 1.2], align=["l", "r", "l", "r", "r", "r", "r", "r", "r", "r"])
+```
+
+For set E, the second round does not improve on the first round. The best candidate stays `{python} K["desc_E"]` (@fig-round2, @tbl-top). For set A, it finds a configuration with `{python} K["desc_A"]`. This is `{python} K["ground_A"]` above the best of the first round (standard error `{python} K["ground_A_se"]`, better in `{python} K["ground_A_fb"]` of 5 folds). This gain is not consistent across the folds. But the configuration has the highest mean, and in a model family the rule selects the highest mean. After the extension, the best candidates are inside each searched range, or at a limit that cannot be passed (all columns, no penalty). The five best configurations of a set are within `{python} K["spread_E"]` (set E) and `{python} K["spread_A"]` (set A) of each other. At the top, the search is flat. The choice among the best configurations therefore has no measurable consequence.
+
+Compared with the configuration of the feature-engineering stage, tuning gains `{python} K["gtune_E"]` in average precision on set E (standard error `{python} K["gtune_E_se"]`) and `{python} K["gtune_A"]` on set A (standard error `{python} K["gtune_A_se"]`), in all five folds for both sets. These gains are too high. The best of `{python} K["n_cand"]` candidates for each feature set was chosen on the same folds on which it is scored. The second round also searched the region that the first round showed [@cawley2010]. For this reason, other fold partitions confirm the choice (@sec-chain), and the unbiased value comes from the test split.
+
+# Class weights {#sec-weights}
+
+I fitted the tuned configuration of each feature set again with balanced class weights (@tbl-weights, @fig-weights). A model with class weights is the more complex candidate, because it needs a recalibration. It is adopted only if it satisfies the selection rule.
+
+```{python}
+#| label: tbl-weights
+#| tbl-cap: "The tuned LightGBM without and with balanced class weights (five saved folds; the mean predicted probability and the calibration slope are computed from the out-of-fold predictions)."
+rows = []
+for t in SETS:
+    for w in ("none", "balanced"):
+        r = cw.loc[(t, w)]
+        rows.append((f"Set {t}" if w == "none" else "", w, num(r["AP"]), num(r["ROC-AUC"]), f"{r['mean predicted probability']:.3f}", f"{r['Brier score']:.3f}", f"{r['calibration slope']:.2f}",
+                     "" if w == "none" else sign(G_W[t]["gain"]), "" if w == "none" else f"{G_W[t]['folds_better']} of 5"))
+md_table(pd.DataFrame(rows, columns=["Feature set", "Class weights", "Average precision", "ROC-AUC", "Mean predicted probability", "Brier score", "Calibration slope", "Gain of the weights", "Folds in which weights are better"]),
+         widths=[1.3, 1.3, 1.5, 1.2, 1.9, 1.2, 1.5, 1.5, 1.8], align=["l", "l", "r", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-weights
+#| fig-cap: "Observed readmission rate against mean predicted probability in ten groups of equal size, for the tuned LightGBM without and with balanced class weights (out-of-fold predictions; whiskers: 95% Wilson interval)."
+#| fig-alt: "Two panels, one for each feature set. In both panels, the curve of the model without class weights follows the dashed diagonal in the lower left corner. The curve of the model with balanced weights is far to the right of the diagonal and below it."
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.3), sharey=True)
+for ax, t in zip(axes, SETS):
+    part = cal_w[cal_w["set"] == t]
+    M.reliability_plot({"balanced class weights": part[part["weights"] == "balanced"], "no class weights": part[part["weights"] == "none"]}, ax, colors=[RED, BLUE], limit=0.85)
+    ax.set_title(f"Tuned LightGBM, set {t}")
+axes[1].set_ylabel("")
+plt.tight_layout()
+show()
+```
+
+Balanced class weights change the average precision of the tuned LightGBM by `{python} K["w_E"]` on set E and by `{python} K["w_A"]` on set A. The weighted model is better in none of the five folds for either set. For set A, the mean predicted probability increases from `{python} K["u_mean"]` to `{python} K["w_mean"]`, but the observed rate is `{python} K["prev"]`. The Brier score increases from `{python} K["u_brier"]` to `{python} K["w_brier"]`. The weighted model does not satisfy conditions (a) and (b) of the rule. The tuned LightGBM is therefore kept without class weights. Over the whole stage, I compared the weights in `{python} K["n_w"]` different settings: logistic regression on both feature sets, LightGBM with the settings of the feature-engineering stage, and the tuned LightGBM on both feature sets. The weights decreased the average precision in each of them. I did not try resampling. It changes the class balance in the same way as the weights, and the plan kept it for the case in which weighting helps.
+
+# Selection {#sec-selection}
+
+## The shortlist
+
+```{python}
+#| label: tbl-shortlist
+#| tbl-cap: "The six candidates on the five saved folds, in the order of simplicity that Phase 9 fixed (mean ± standard deviation over the folds for average precision and ROC-AUC)."
+md_table(pd.DataFrame([(c, pm(SAVED[c]["ap"].mean(), SAVED[c]["ap"].std()), f"{SAVED[c]['ap'].min():.4f}–{SAVED[c]['ap'].max():.4f}", pm(SAVED[c]["roc_auc"].mean(), SAVED[c]["roc_auc"].std()),
+                        num(SAVED[c]["brier"].mean()), f"{SAVED[c]['lift_top10'].mean():.2f}", f"{SAVED[c]['recall_top10'].mean() * 100:.1f}%") for c in ORDER],
+                      columns=["Candidate", "Average precision", "Range over the folds", "ROC-AUC", "Brier score", "Lift, top 10%", "Recall, top 10%"]),
+         widths=[3, 2.2, 2, 2.2, 1.2, 1.2, 1.3], align=["l", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-shortlist
+#| fig-cap: "Average precision of five candidates in each fold (points) and its mean (bars), on the saved folds and on the two additional partitions. The dummy model is not shown."
+#| fig-alt: "Dot plot with five groups of three columns of points. The minimal model is lowest. The two logistic regressions are a little above it and close to each other. The two LightGBM models are clearly above them. In each model, the three means are at almost the same height."
+fig, ax = plt.subplots(figsize=(8.5, 3.2))
+show_order = ORDER[1:]
+for i, c in enumerate(show_order):
+    for off, part, col, lab in ((-0.22, "saved folds", BLUE, "saved folds"), (0.0, EXP[0], GREY, f"additional partition (seed {M.EXTRA_SEEDS[0]})"), (0.22, EXP[1], "#6B7785", f"additional partition (seed {M.EXTRA_SEEDS[1]})")):
+        v = sc(c, part)["ap"]
+        ax.scatter(np.full(len(v), i + off), v, color=col, alpha=0.6, s=16, label=f"{lab}: one fold" if i == 0 else None)
+        ax.hlines(v.mean(), i + off - 0.09, i + off + 0.09, color="#222", lw=2, label="mean of five folds" if (i == 0 and off < 0) else None)
+ax.set_xticks(range(len(show_order)))
+ax.set_xticklabels([c.replace(", set", "\nset").replace("Minimal model", "Minimal model\n(3 inputs)") for c in show_order], fontsize=8.5)
+ax.set_ylabel("average precision")
+ax.legend(frameon=False, ncol=2, loc="upper left", fontsize=8)
+ax.grid(axis="x", visible=False)
+show()
+```
+
+I scored all six candidates on the same five saved folds (@tbl-shortlist). When the 10% highest scores are flagged, the tuned LightGBM on set A finds `{python} K["recall_A"]`% of all readmissions. The logistic regression on set E finds `{python} K["recall_lr"]`%, and a model with no skill finds 10%. Then I fitted each candidate again, with its settings unchanged, on the two additional fold partitions of Phase 9 (@fig-shortlist).
+
+## The selection rule applied {#sec-chain}
+
+```{python}
+#| label: tbl-chain
+#| tbl-cap: "The selection rule applied in the order of simplicity. Each challenger is compared with the current holder of the place. (a): gain positive in 4 or 5 of 5 saved folds. (b): gain larger than one standard error. (c): mean gain positive on both additional partitions."
+yn = lambda v: "yes" if v else "no"
+md_table(pd.DataFrame([(r["holder"], r["challenger"], sign(r["gain"]), num(r["se"]), f"{r['folds_better']} of 5", yn(r["a"]), yn(r["b"]), sign(r["extra_gains"][0]), sign(r["extra_gains"][1]), yn(r["c"]),
+                        "takes the place" if r["replaces"] else "holder stays") for _, r in chain.iterrows()],
+                      columns=["Holder", "Challenger", "Gain, saved folds", "Standard error", "Folds better", "(a)", "(b)", f"Gain, seed {M.EXTRA_SEEDS[0]}", f"Gain, seed {M.EXTRA_SEEDS[1]}", "(c)", "Outcome"]),
+         widths=[2.4, 2.4, 1.2, 1.1, 1, 0.6, 0.6, 1.1, 1.1, 0.6, 1.5], align=["l", "l", "r", "r", "r", "l", "l", "r", "r", "l", "l"])
+```
+
+I applied the rule as it was written in Phase 9. The candidates are challenged in the order of simplicity, each against the current holder (@tbl-chain). The provisional outcomes of Phase 10 are confirmed. The logistic regression on set A is `{python} K["g_lrA"]` above the logistic regression on set E, in `{python} K["fb_lrA"]` of 5 folds, and `{python} K["ex_lrA"]` on the additional partitions. The gain is smaller than its standard error (`{python} K["se_lrA"]`). Condition (b) fails, and set E keeps the place. Then LightGBM on set E is better than the logistic regression on set E by `{python} K["g_gbE"]` (standard error `{python} K["se_gbE"]`) in `{python} K["fb_gbE"]` of 5 folds, and by `{python} K["ex_gbE"]` on the additional partitions. All three conditions hold, and LightGBM takes the place. Last, LightGBM on set A is better than LightGBM on set E by `{python} K["g_gbA"]` (standard error `{python} K["se_gbA"]`) in `{python} K["fb_gbA"]` of 5 folds, and by `{python} K["ex_gbA"]` on the additional partitions. All three conditions hold, and set A takes the place.
+
+## Original compared with engineered features for LightGBM {#sec-features}
+
+The last step of the chain answers, for the tree model, the question that Phase 10 answered for the linear model. The outcome is different. For LightGBM, the original features are better, and the evidence satisfies the rule. This result decides the feature set of the final model. I therefore examined it from four sides.
+
+```{python}
+#| label: tbl-features
+#| tbl-cap: "Tuned LightGBM, set A compared with set E: paired gain of set A in each metric (positive values favour set A; for the Brier score and the log loss, a positive value means a lower score)."
+labels = {"ap": "Average precision", "roc_auc": "ROC-AUC", "brier": "Brier score", "log_loss": "Log loss", "lift_top10": "Lift in the top 10%"}
+f5 = lambda v: f"{v:+.5f}".replace("-", "−")
+rows = []
+for m in AE:
+    d15 = np.concatenate([(SAVED[GB_A][m] - SAVED[GB_E][m]).to_numpy()] + [(EX[GB_A][i][m] - EX[GB_E][i][m]).to_numpy() for i in range(2)]) * (-1 if m in M.LOWER_IS_BETTER else 1)
+    rows.append((labels[m], f5(AE[m]["gain"]), f"{AE[m]['se']:.5f}", f"{AE[m]['folds_better']} of 5", f5(AE_EX[m][0]["gain"]), f5(AE_EX[m][1]["gain"]), f"{int((d15 > 0).sum())} of 15"))
+md_table(pd.DataFrame(rows, columns=["Metric", "Gain of set A, saved folds", "Standard error", "Folds in which A is better", f"Gain, seed {M.EXTRA_SEEDS[0]}", f"Gain, seed {M.EXTRA_SEEDS[1]}", "Folds in which A is better, all partitions"]),
+         widths=[2.2, 1.8, 1.3, 1.6, 1.4, 1.4, 2], align=["l", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-features
+#| fig-cap: "Tuned LightGBM: average precision on set A minus that on set E in each of the fifteen folds (five saved folds and five folds of each additional partition)."
+#| fig-alt: "Bar chart with fifteen bars in three groups of five. Most bars are positive, and the largest is in the first additional partition. A few bars are negative and small."
+fig, ax = plt.subplots(figsize=(7.5, 2.8))
+ax.bar(range(15), D15, color=[BLUE] * 5 + [GREY] * 5 + ["#6B7785"] * 5)
+ax.axhline(0, color="#333", lw=1)
+for x0 in (4.5, 9.5):
+    ax.axvline(x0, color="#999", lw=0.8, ls=":")
+ax.set_xticks([2, 7, 12])
+ax.set_xticklabels(["saved folds", f"additional partition (seed {M.EXTRA_SEEDS[0]})", f"additional partition (seed {M.EXTRA_SEEDS[1]})"])
+ax.set_ylabel("AP of set A minus AP of set E")
+ax.grid(axis="x", visible=False)
+show()
+```
+
+*Across the folds.* Over the fifteen folds of the three partitions, set A has the higher average precision in `{python} K["n15"]` (@fig-features). On the first additional partition, set A is better in `{python} K["n44"]` of the five folds. Its mean gain comes mostly from one of them. The largest difference is `{python} K["max44"]`. Without that fold, the mean gain on this partition is `{python} K["rest44"]`.
+
+*Across the configurations.* The advantage does not depend on the one configuration that was chosen. I scored each of the `{python} K["n_cfg_all"]` configurations of the search on both feature sets. At its own best number of trees, set A has the higher average precision in `{python} K["n_cfg_A"]` of them and in all of the ten best. The median difference is `{python} K["med10"]`.
+
+*Across the metrics.* The advantage is in average precision, the primary metric. It is not in all metrics (@tbl-features). The ROC-AUC of the two sets differs by `{python} K["roc_AE"]` on the saved folds. It is a little lower for set A on both additional partitions. Set A has the higher ROC-AUC in `{python} K["n15_roc"]` of the fifteen folds. Average precision gives most weight to the highest ranks. The original features therefore help the tree model to order the encounters at highest risk. They do not help it to order all encounters.
+
+*On first encounters.* Repeated encounters of the same patient are not independent. The feature-engineering stage asked for its check on first encounters to be repeated each time the feature set changes. `{python} K["first_share"]`% of the training encounters are the first encounter of their patient. `{python} K["first_rate"]`% of these have a readmission within 30 days, compared with `{python} K["rate"]`% of all encounters. Each average precision is therefore lower on them. The order of the candidates is the same as on all encounters. On first encounters, LightGBM on set E is better than the logistic regression on set E by `{python} K["f_GB"]`, in `{python} K["f_GB_fb"]` of 5 folds. LightGBM on set A is better than LightGBM on set E by `{python} K["f_AE"]` (standard error `{python} K["f_AE_se"]`), but in only `{python} K["f_AE_fb"]` of 5 folds. The difference has the same sign as on all encounters, but it is less consistent.
+
+In summary, the engineered features do not add accuracy. For LightGBM, they cost a small amount of average precision. Phase 9 found that the cross-validated score of set E can be too high by up to `{python} K["opt9"]`. This possible optimism works against set A. It cannot explain the advantage of set A. A possible reason for the advantage is this: the engineered set replaces detailed codes (single diagnosis codes, discharge dispositions, admission sources and the `{python} K["n_med"]` drug columns) with broader groups. A tree model can use the detail, but a linear model cannot. This explanation is a hypothesis. Phase 14 will examine it. The size of the advantage must be kept in proportion. It is `{python} K["share_gain"]`% of the gain of LightGBM over logistic regression, and smaller than the standard deviation between folds (`{python} K["sd_gbA"]`). The paired comparison on the test split will give the answer for unseen patients.
+
+## The selected model {#sec-selected}
+
+```{python}
+#| label: tbl-selected
+#| tbl-cap: "The model selected by the rule. It is not yet locked: the calibration and the threshold are decided in Phase 12."
+p = sel["params"]
+assert sel["class_weight"] is None and int(p["n_estimators"]) == int(B["A"]["trees"]) and int(p["num_leaves"]) == int(CFG.loc[B["A"]["config"], "num_leaves"])
+md_table(pd.DataFrame([
+    ("Model", "LightGBM (gradient-boosted decision trees)"),
+    ("Feature set", f"Set A: the {len(sel['features'])} original features, {len(prep.get_feature_names_out())} model columns in the first training fold"),
+    ("Preprocessing", "Numeric features capped at the 99.5th percentile and median-imputed. Categorical features one-hot encoded, with levels below 1% put together. Fitted on the training data only"),
+    ("Trees", f"{p['n_estimators']} trees of up to {p['num_leaves']} leaves, at least {p['min_child_samples']} encounters per leaf"),
+    ("Learning rate", f"{p['learning_rate']:g}"),
+    ("Sampling", f"each tree uses {p['subsample']:g} of the encounters and {p['colsample_bytree']:g} of the columns"),
+    ("L2 penalty", f"{p['reg_lambda']:g}"),
+    ("Class weights", "none"),
+    ("Average precision, saved folds", pm(sel["cv_ap_mean"], sel["cv_ap_sd"])),
+    ("Average precision, additional partitions", " and ".join(num(v) for v in sel["cv_ap_extra_partitions"])),
+], columns=["Item", "Value"]), widths=[3, 9])
+```
+
+The selected model is LightGBM on the original features (@tbl-selected). Its average precision on the additional partitions (`{python} K["ex_ap_A"]`) is a little lower than on the saved folds (`{python} K["ap_gbA"]`). This is expected for a candidate that was chosen as the best of many on the saved folds. Its out-of-fold predictions are calibrated on average without any correction (mean prediction `{python} K["u_mean"]`, calibration slope `{python} K["slope_A"]`). Phase 12 examines the calibration. The plan named the tuned LightGBM on set E as the expected outcome. The rule decided differently, and its outcome stays.
+
+# Revision {#sec-revision}
+
+I checked the phase after the notebook was run and before I wrote this report. @tbl-revision gives the `{python} len(rev_main)` points that changed a number or a statement, or that are a deviation from the plan.
+
+* **Number.** One point was about a computed quantity. Two configurations were counted twice in the joint table of the two rounds (point 11). This did not change the choice of the best candidates.
+* **Second round of the search.** This is the most important correction (point 7). It did not change the best candidate of set E. It changed the best candidate of set A by `{python} K["ground_A"]`. The outcome of the selection stayed as it was after the first round.
+* **Statements and choices.** The results did not support `{python} K["n_rev_inacc"]` statements or choices as they were written, and one check was missing (point 13). I corrected them.
+* **Plan.** `{python} K["n_rev_dev"]` points are deviations from the plan (@sec-deviations).
+* **Result.** The numbers in this report are those of the corrected run.
+
+The other `{python} len(revlog) - len(rev_main)` points were checks that passed, or changes of wording and display. The complete log is `reports/tables/mod11_revision_log.csv`.
+
+```{python}
+#| label: tbl-revision
+#| tbl-cap: "Revision of Phase 11: the points that changed a number or a statement, and the deviations from the plan. The numbers are those of the complete log."
+md_table(rev_main.drop(columns="status").rename(columns={"no": "No.", "area": "Area", "finding": "Finding", "severity": "Class", "action": "Action"}),
+         widths=[0.6, 1.8, 5.4, 1.3, 4.6], align=["r", "l", "l", "l", "l"])
+```
+
+# Deviations from the plan {#sec-deviations}
+
+```{python}
+#| label: tbl-deviations
+#| tbl-cap: "Deviations of Phase 11 from the adjusted modelling plan."
+md_table(pd.DataFrame([
+    ("Search budget", "About 20 configurations, with the number of trees as one of the settings drawn at random.",
+     f"{len(c1)} configurations in the first round and {len(c2)} in the second, each read at eight numbers of trees: {N_CAND} candidates for each feature set. The number of trees is read from one fit. It is not drawn at random."),
+    ("Second round", "One search.", "A second round with extended ranges. I added it in the revision because the best candidates of the first round were at the edge of two ranges."),
+    ("Cached results", "The notebook is run from a clean kernel.",
+     "In the final run, the fold scores of the two rounds are read from cache files. Each run fits the tuned models again, and they must be equal to their read-out in the search."),
+    ("Expected outcome", "The plan named the tuned LightGBM on set E as the expected outcome.", "The rule selected the tuned LightGBM on set A. The expectation was not a decision. I applied the rule as written."),
+    ("Check on first encounters", "Planned for the test split (step 23b).", "I also made it here on the out-of-fold predictions, because the feature set of the final model changed."),
+], columns=["Subject", "Plan", "What was done"]), widths=[2.2, 3.6, 6.2])
+```
+
+# Actions to do in Phase 12 {#sec-actions}
+
+1. **I will examine the calibration of the selected model** on its out-of-fold predictions, overall and for each age band. I will use the rule of the plan to decide if a recalibration is necessary.
+2. **I will choose the operating threshold** on the out-of-fold predictions. The default is to flag the 10% of encounters at highest risk.
+3. **I will lock the selected model together with its comparators**: the dummy model, the minimal model, the logistic regressions and LightGBM on set E. The comparison of LightGBM on set A with LightGBM on set E is the primary paired comparison on the test split.
+4. **I will rehearse the test evaluation on the folds** before the lock, with the code that will open the test split.
+5. **I will report the advantage of set A as an advantage in average precision.** It is not an advantage in ROC-AUC. On first encounters, it is less consistent (@sec-features).
+6. **I will carry the feature set of the final model into the interpretation.** The final model uses the original columns. In Phase 14, I will compute the importance of feature groups for these columns. There, I will also examine the hypothesis that detailed codes explain the advantage of set A.
+
+# Limitations {#sec-limitations}
+
+```{python}
+#| label: tbl-limitations
+#| tbl-cap: "Limitations of the tuning and of the selection, and how they are handled."
+md_table(pd.DataFrame([
+    ("Optimism of the tuned score", f"The best of {N_CAND} candidates for each feature set was chosen on the same folds on which it is scored. The first round directed the second round.",
+     "Two additional partitions, on which nothing was tuned, confirm the choice. The unbiased value comes from the test split."),
+    ("Flat top of the search", f"The five best configurations of a feature set are within {K['spread_A']} of each other. The selected configuration has the highest mean, as the rule requires.",
+     "The choice among them has no measurable consequence. It is reported as it is."),
+    ("Size of the advantage of set A", f"{K['g_gbA']} in average precision, smaller than the standard deviation between folds. On one additional partition, it comes mostly from one fold.",
+     "The rule accepts it. I will test it on the test split with a paired bootstrap over patients."),
+    ("Metric dependence", "Set A is better in average precision, but not in ROC-AUC.", "Both metrics are reported. The selection follows the primary metric that was fixed in advance."),
+    ("Additional partitions", "They contain the same patients as the saved folds.", "They test only if a decision depends on the grouping. They do not test the performance on new patients."),
+    ("One model family", "Only LightGBM was tried as a non-linear model, with a fixed learning rate.", "This follows the plan. The result is valid for these two families."),
+    ("Readability of the final model", "The final model uses 47 original columns, which become about 200 model columns. It cannot be read as coefficients.", "Phase 14 gives the feature-group importance and the review of errors. The minimal model and the logistic regression stay as readable comparators."),
+], columns=["Area", "Observation", "Consequence or handling"]), widths=[2.2, 5.4, 5])
+```
+
+# Reproducibility {#sec-reproducibility}
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the files that this render used."
+md_table(env_table([ROOT / "Data_raw" / "diabetic_data.csv", PROC / "splits.csv", PROC / "model_extra_folds.csv", PROC / "model_search_lgbm.csv", PROC / "model_search_lgbm_round2.csv",
+                    PROC / "model_oof.csv.gz", ROOT / "models" / "selected_candidate.json", TABLE_DIR / "mod11_fold_scores.csv", TABLE_DIR / "mod11_revision_log.csv"]), widths=[5, 5])
+```
+
+The document computes @tbl-env when it is rendered. The configurations of the first round are drawn with the seed 42, and those of the second round with the seed 43. LightGBM uses the seed 42 and runs with the options `deterministic` and `force_row_wise`. With these options, its results did not depend on the number of threads. `requirements.lock.txt` gives the package versions. These commands reproduce the phase:
+
+```powershell
+python run_model.py 11                     # about eight minutes with the two cache files; about 85 minutes without them
+python render_report.py 03_task1_11_tuning_selection_report    # renders this report
+```
+
+To repeat the search itself, the files `model_search_lgbm*.csv` and `model_search_lgbm*.key` in `data/processed/` must be deleted first. The notebook contains the complete analysis with all tables and figures. This report is the short version.
+
+# References {.unnumbered}

@@ -1,0 +1,9 @@
+setting,set,best level (mean AP),worst level (mean AP),spread of the level means
+num_leaves,E,63.0,3.0,0.008395522634267405
+num_leaves,A,63.0,3.0,0.011095377711766746
+min_child_samples,E,20.0,800.0,0.008173813302917693
+min_child_samples,A,20.0,800.0,0.011106290369129135
+colsample_bytree,E,0.5,0.2,0.007765752154887201
+colsample_bytree,A,0.5,0.2,0.010323472647166765
+reg_lambda,E,0.0,100.0,0.004290395470874286
+reg_lambda,A,0.0,20.0,0.004761024466898245

@@ -1,0 +1,8 @@
+item,locked value
+final model,LightGBM
+missing-value method,Missing as a level of its own (the method of task 1)
+LightGBM settings,"num_leaves=31, min_child_samples=10, colsample_bytree=0.7, reg_lambda=20.0, objective=regression_l1, trees=400"
+linear model,"Ridge on log days, alpha 1"
+expected MAE (five folds),2.1773 days
+MAE of the trivial model,2.2607 days
+SHA-256 of the lock,afcfb446885b85687ef897570fd73efe6fd16196c7f1c5f33e95560c78dcd1da

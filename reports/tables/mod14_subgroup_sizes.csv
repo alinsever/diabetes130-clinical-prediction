@@ -1,0 +1,16 @@
+variable,group,n,positives,evaluated
+age band,<40,1302,140,True
+age band,40-59,5233,531,True
+age band,60-79,9443,1134,True
+age band,80+,3891,458,True
+gender,Female,10575,1177,True
+gender,Male,9293,1086,True
+gender,Unknown/Invalid,1,0,False
+race,African American,3762,456,True
+race,Asian,142,12,False
+race,Caucasian,14878,1697,True
+race,Hispanic,393,34,True
+race,Other,273,20,False
+race,not recorded,421,44,True
+prior inpatient stays,1 or more,6702,1158,True
+prior inpatient stays,none,13167,1105,True

@@ -1,0 +1,40 @@
+forbidden_column,reason,refused
+encounter_id,identifier,True
+patient_nbr,identifier,True
+change,the outcome,True
+diabetesMed,fixes the outcome (no diabetes medication means no change),True
+metformin,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+repaglinide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+nateglinide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+chlorpropamide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+glimepiride,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+acetohexamide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+glipizide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+glyburide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+tolbutamide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+pioglitazone,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+rosiglitazone,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+acarbose,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+miglitol,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+troglitazone,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+tolazamide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+examide,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+citoglipton,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+insulin,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+glyburide-metformin,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+glipizide-metformin,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+glimepiride-pioglitazone,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+metformin-rosiglitazone,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+metformin-pioglitazone,the 23 drug columns record the change itself (dose up or down) and the number of active drugs,True
+readmitted,known after discharge,True
+discharge_disposition_id,known at discharge,True
+time_in_hospital,known at discharge,True
+num_lab_procedures,accumulates during the stay,True
+num_procedures,accumulates during the stay,True
+num_medications,accumulates during the stay,True
+number_diagnoses,entered during the stay,True
+max_glu_serum,measured during the stay,True
+A1Cresult,measured during the stay,True
+diag_1,coded at discharge,True
+diag_2,coded at discharge,True
+diag_3,coded at discharge,True

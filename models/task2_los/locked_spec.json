@@ -1,0 +1,193 @@
+{
+ "task": "task2_los",
+ "title": "Length of stay, predicted at admission",
+ "kind": "regression",
+ "primary_metric": "mae",
+ "final": "lightgbm",
+ "candidates": {
+  "trivial": {
+   "name": "Trivial (median)",
+   "family": "dummy",
+   "kind": "regression",
+   "features": [
+    "age",
+    "gender",
+    "race",
+    "weight",
+    "admission_type_id",
+    "admission_source_id",
+    "payer_code",
+    "medical_specialty",
+    "number_outpatient",
+    "number_emergency",
+    "number_inpatient"
+   ],
+   "kinds": {
+    "age": "categorical",
+    "gender": "categorical",
+    "race": "categorical",
+    "weight": "categorical",
+    "admission_type_id": "categorical",
+    "admission_source_id": "categorical",
+    "payer_code": "categorical",
+    "medical_specialty": "categorical",
+    "number_outpatient": "numeric",
+    "number_emergency": "numeric",
+    "number_inpatient": "numeric"
+   },
+   "params": {},
+   "scale": false,
+   "missing_method": "own_level"
+  },
+  "linear": {
+   "name": "Ridge on log days, alpha 1",
+   "family": "ridge_log",
+   "kind": "regression",
+   "features": [
+    "age",
+    "gender",
+    "race",
+    "weight",
+    "admission_type_id",
+    "admission_source_id",
+    "payer_code",
+    "medical_specialty",
+    "number_outpatient",
+    "number_emergency",
+    "number_inpatient"
+   ],
+   "kinds": {
+    "age": "categorical",
+    "gender": "categorical",
+    "race": "categorical",
+    "weight": "categorical",
+    "admission_type_id": "categorical",
+    "admission_source_id": "categorical",
+    "payer_code": "categorical",
+    "medical_specialty": "categorical",
+    "number_outpatient": "numeric",
+    "number_emergency": "numeric",
+    "number_inpatient": "numeric"
+   },
+   "params": {
+    "alpha": 1.0
+   },
+   "scale": true,
+   "missing_method": "own_level"
+  },
+  "lightgbm": {
+   "name": "LightGBM",
+   "family": "lightgbm",
+   "kind": "regression",
+   "features": [
+    "age",
+    "gender",
+    "race",
+    "weight",
+    "admission_type_id",
+    "admission_source_id",
+    "payer_code",
+    "medical_specialty",
+    "number_outpatient",
+    "number_emergency",
+    "number_inpatient"
+   ],
+   "kinds": {
+    "age": "categorical",
+    "gender": "categorical",
+    "race": "categorical",
+    "weight": "categorical",
+    "admission_type_id": "categorical",
+    "admission_source_id": "categorical",
+    "payer_code": "categorical",
+    "medical_specialty": "categorical",
+    "number_outpatient": "numeric",
+    "number_emergency": "numeric",
+    "number_inpatient": "numeric"
+   },
+   "params": {
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "random_state": 42,
+    "n_jobs": 8,
+    "deterministic": true,
+    "force_row_wise": true,
+    "verbose": -1,
+    "num_leaves": 31,
+    "min_child_samples": 10,
+    "colsample_bytree": 0.7,
+    "reg_lambda": 20.0,
+    "objective": "regression_l1",
+    "n_estimators": 400
+   },
+   "scale": false,
+   "missing_method": "own_level",
+   "missing_columns": null
+  }
+ },
+ "selection": {
+  "rule": "better in at least 4 of 5 folds and a mean gain above one standard error of the paired difference",
+  "order_of_simplicity": [
+   "trivial",
+   "linear",
+   "lightgbm"
+  ],
+  "search": "150 candidates from 30 random configurations",
+  "missing_value_method": "own_level"
+ },
+ "development_data": {
+  "split": "train",
+  "encounters": 81396,
+  "patients": 57213,
+  "mean_days": 4.39438055924124,
+  "median_days": 4.0
+ },
+ "expected_from_cross_validation": {
+  "mae": 2.177272511826531,
+  "mae_fold_sd": 0.018937974254787972,
+  "mae_trivial": 2.2607236462561255
+ },
+ "test_analyses": {
+  "headline": [
+   "mae",
+   "rmse",
+   "r2",
+   "bias",
+   "within_1_day"
+  ],
+  "intervals": {
+   "method": "percentile bootstrap over patients",
+   "replicates": 1000,
+   "seed": 42
+  },
+  "paired": "final model minus each other candidate, in mean absolute error",
+  "secondary": [
+   "error by observed length of stay",
+   "mean observed against mean predicted in ten groups",
+   "permutation importance of groups of inputs",
+   "subgroups age band, gender, race, payer with at least 300 encounters",
+   "encounters that end in death removed"
+  ],
+  "not_done": "no retuning and no change of the model after the test part is opened"
+ },
+ "seeds": {
+  "new_patients_split": 46,
+  "models": 42,
+  "search": 42
+ },
+ "fingerprints": {
+  "raw": "0689e7ec031237dc63031b938805c48377748761a3b26acab621567afa24df97",
+  "splits": "2a62c8229a45b7d260f418423a85bd8b8e23aa68c1edea76af963a200c0015c5",
+  "profile": "fbbf18e9fc5ef68d8ca71ae5f679b80b60f19ecb17619761749f176b4901920d",
+  "tasks_py": "36c403274992261cffe83cd037296de3dabae3c76c181f90436e39588c6e0849",
+  "features_py": "47809eb38ceed50c934b3b8f855c546c5b2fd8c5e6de84148617a1f3275b8930",
+  "eda_helpers_py": "29c901fbc05d525b4eaada605653fca1877e6d8c264a7def95a430932b8e05c6"
+ },
+ "versions": {
+  "numpy": "2.5.4",
+  "pandas": "3.1.1",
+  "scikit-learn": "1.9.1",
+  "lightgbm": "4.7.0"
+ }
+}

@@ -1,0 +1,7 @@
+rank (1 = simplest),candidate,inputs,why it sits here
+1,Dummy model,constant score (the prevalence),floor: every model must beat it
+2,Minimal logistic regression,"three inputs: number_inpatient, discharge_grp, age_ord",the bar that added complexity must clear
+3,"Logistic regression, set E",80 engineered features,"linear, readable coefficients, fewer model columns than set A"
+4,"Logistic regression, set A",47 original features,linear; the reference for the feature-set question
+5,"LightGBM, set E",80 engineered features,non-linear; importance instead of coefficients
+6,"LightGBM, set A",47 original features,"non-linear, most model columns"

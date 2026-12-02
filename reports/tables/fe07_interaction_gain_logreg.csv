@@ -1,0 +1,13 @@
+feature,d_roc_auc,sd,folds_better,d_pr_auc
+ix_em_and_inp,-0.00021,0.00033,1,-6e-05
+ix_emergency_x_inpatient,-0.00015,0.00028,0,0.0
+ix_diabetesdx_x_insulin,-0.00011,0.00012,1,-6e-05
+ix_insulin_x_a1c_gt7,-8e-05,0.00013,1,4e-05
+ix_los_x_complexity,-6e-05,0.00015,3,0.0
+patient_complexity_score,-5e-05,0.00015,2,-5e-05
+util_risk_level,-4e-05,0.0001,2,-7e-05
+ix_insulinchg_x_a1c_measured,3e-05,0.00016,3,-3e-05
+ix_cvd_x_meds,0.0003,0.00025,4,-0.00011
+ix_nonhome_x_inpatient,0.00065,0.00042,5,0.00104
+ix_age_x_inpatient,0.00085,0.00059,4,0.00221
+ix_age_x_any_inpatient,0.00091,0.00047,5,0.00159

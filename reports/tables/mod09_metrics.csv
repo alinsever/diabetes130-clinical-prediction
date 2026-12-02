@@ -1,0 +1,7 @@
+metric,name,what it measures,better is,value without skill
+ap,Average precision (primary),ranking of the positives; area under the precision-recall curve,higher,0.11388630243853336
+roc_auc,ROC-AUC,probability that a random positive is ranked above a random negative,higher,0.5
+brier,Brier score,mean squared error of the predicted probability; sensitive to calibration,lower,0.10091621255541228
+log_loss,Log loss,penalises confident wrong probabilities; sensitive to calibration,lower,0.354564234663887
+lift_top10,"Lift, top 10%",positive rate among the 10% highest scores divided by the overall rate,higher,1.0
+recall_top10,"Recall, top 10%",share of all readmissions found among the 10% highest scores,higher,0.09999496690741626

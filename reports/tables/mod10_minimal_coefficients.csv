@@ -1,0 +1,9 @@
+input,level,odds ratio,% of training encounters
+number_inpatient,per additional prior inpatient stay,1.3746305663654965,
+age_ord,per 10-year age band,1.0262957153710777,
+discharge_grp,Home (reference),1.0,60.60975916651987
+discharge_grp,Home health against Home,1.232670744592499,13.1187558195133
+discharge_grp,Unknown against Home,1.2900047550321974,4.690842288043888
+discharge_grp,"Left AMA (below 1%, pooled) against Home",1.4898459526091392,0.6316531192591288
+discharge_grp,SNF/ICF against Home,1.5129208663423652,14.869013765508216
+discharge_grp,Other facility against Home,2.5982855698541396,6.079975841155598

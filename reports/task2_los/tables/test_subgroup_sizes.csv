@@ -1,0 +1,32 @@
+variable,group,n,mean_outcome,evaluated
+age band,<40,1306,3.8560490045941807,True
+age band,40-59,5276,4.071266110689916,True
+age band,60-79,9697,4.517685882231618,True
+age band,80+,4091,4.730628208262039,True
+gender,Female,10833,4.471429890150466,True
+gender,Male,9536,4.32361577181208,True
+gender,Unknown/Invalid,1,8.0,False
+race,African American,3835,4.523859191655802,True
+race,Asian,145,3.56551724137931,False
+race,Caucasian,15287,4.394845293386537,True
+race,Hispanic,397,3.974811083123426,True
+race,Other,280,4.3,False
+race,not recorded,426,4.330985915492958,True
+payer,BC,897,3.82943143812709,True
+payer,CH,25,3.08,False
+payer,CM,372,4.475806451612903,True
+payer,CP,475,4.04,True
+payer,DM,94,3.925531914893617,False
+payer,FR,1,10.0,False
+payer,HM,1264,4.081487341772152,True
+payer,MC,6585,4.5158694001518604,True
+payer,MD,649,4.237288135593221,True
+payer,MP,20,7.0,False
+payer,OG,219,4.2465753424657535,False
+payer,OT,23,4.3478260869565215,False
+payer,PO,117,4.05982905982906,False
+payer,SI,11,3.090909090909091,False
+payer,SP,943,3.9459172852598092,True
+payer,UN,504,3.994047619047619,True
+payer,WC,29,2.9310344827586206,False
+payer,not recorded,8142,4.551461557356915,True

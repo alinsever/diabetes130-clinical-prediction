@@ -1,0 +1,566 @@
+---
+title: "Baseline Models for 30-Day Readmission Prediction"
+subtitle: "Phase 10: a dummy model, a minimal model and regularised logistic regression on the original and on the engineered features"
+date: today
+date-format: "D MMMM YYYY"
+lang: en-GB
+csl: chicago-author-date-no-dash.csl
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    toc-title: "Contents"
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-tools: true
+    code-summary: "Show code"
+    embed-resources: true
+    fig-dpi: 100
+    fig-align: center
+    grid:
+      body-width: 900px
+references:
+  - id: strack2014
+    type: article-journal
+    author:
+      - {family: Strack, given: Beata}
+      - {family: DeShazo, given: Jonathan P.}
+      - {family: Gennings, given: Chris}
+      - {family: Olmo, given: Juan L.}
+      - {family: Ventura, given: Sebastian}
+      - {family: Cios, given: Krzysztof J.}
+      - {family: Clore, given: John N.}
+    issued: {year: 2014}
+    title: "Impact of HbA1c measurement on hospital readmission rates: analysis of 70,000 clinical database patient records"
+    container-title: BioMed Research International
+    volume: 2014
+    page: "781670"
+    DOI: 10.1155/2014/781670
+  - id: pedregosa2011
+    type: article-journal
+    author:
+      - {family: Pedregosa, given: Fabian}
+      - {family: Varoquaux, given: Gaël}
+      - {family: Gramfort, given: Alexandre}
+      - {family: Michel, given: Vincent}
+      - {family: Thirion, given: Bertrand}
+      - {family: Grisel, given: Olivier}
+      - {family: Blondel, given: Mathieu}
+      - {family: Prettenhofer, given: Peter}
+      - {family: Weiss, given: Ron}
+      - {family: Dubourg, given: Vincent}
+      - {family: Vanderplas, given: Jake}
+      - {family: Passos, given: Alexandre}
+      - {family: Cournapeau, given: David}
+      - {family: Brucher, given: Matthieu}
+      - {family: Perrot, given: Matthieu}
+      - {family: Duchesnay, given: Édouard}
+    issued: {year: 2011}
+    title: "Scikit-learn: machine learning in Python"
+    container-title: Journal of Machine Learning Research
+    volume: 12
+    page: 2825-2830
+  - id: ke2017
+    type: paper-conference
+    author:
+      - {family: Ke, given: Guolin}
+      - {family: Meng, given: Qi}
+      - {family: Finley, given: Thomas}
+      - {family: Wang, given: Taifeng}
+      - {family: Chen, given: Wei}
+      - {family: Ma, given: Weidong}
+      - {family: Ye, given: Qiwei}
+      - {family: Liu, given: Tie-Yan}
+    issued: {year: 2017}
+    title: "LightGBM: a highly efficient gradient boosting decision tree"
+    container-title: Advances in Neural Information Processing Systems 30
+    page: 3146-3154
+  - id: cawley2010
+    type: article-journal
+    author:
+      - {family: Cawley, given: Gavin C.}
+      - {family: Talbot, given: Nicola L. C.}
+    issued: {year: 2010}
+    title: "On over-fitting in model selection and subsequent selection bias in performance evaluation"
+    container-title: Journal of Machine Learning Research
+    volume: 11
+    page: 2079-2107
+jupyter: python3
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{python}
+#| label: setup
+#| code-summary: "Setup: locate the project and load the shared code"
+import sys
+from pathlib import Path
+
+# Walk up from the current folder to the project root (the folder that contains src/features.py),
+# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from eda_helpers import *          # np, pd, plt, sns, colours, show
+import features as F               # cohort, feature sets, preprocessing, splits (src/features.py)
+import modeling as M               # cross-validation, metrics, selection rule, calibration (src/modeling.py)
+from report_helpers import env_table, md_table, num, pm, report_style, revision_table, sign, table
+
+from sklearn.dummy import DummyClassifier
+from sklearn.linear_model import LogisticRegression
+
+report_style()
+PROC = ROOT / "data" / "processed"
+K = {}                             # key numbers as text, filled below and used in the running text
+```
+
+```{python}
+#| label: data-checks
+#| code-summary: "Load the data and the saved results; refit the two cheapest baselines as a consistency check"
+data = F.get_data()
+train = data.subset("train")                       # the sealed test split is never opened in this document
+X, XA, y, fold = train.X, train.X_base, train.y, train.fold
+yv = y.to_numpy()
+try:
+    data.subset("test")
+    raise AssertionError("the test split must be sealed")
+except PermissionError:
+    pass
+E = F.feature_set("E_selected")
+kinds_E, kinds_A = F.feature_kinds(E), F.BASELINE_KINDS
+prev = float(y.mean())
+
+# --- fold scores of every run of the notebook ---------------------------------------------------------------------------
+FS = table("mod10_fold_scores")
+SC = {run: g.set_index("fold") for run, g in FS.groupby("run")}
+sc = lambda run: SC[run]
+tune = table("mod10_logreg_tuning").set_index(["set", "C"])
+C_GRID = [float(c) for c in tune.loc["A"].index]
+C_PLANNED = [0.01, 0.03, 0.1, 0.3, 1.0]
+assert C_GRID == [0.001, 0.003] + C_PLANNED, "the text describes a grid of seven values, two of them added in the revision"
+best = {t: float(tune.loc[t, "AP"].idxmax()) for t in ("A", "E")}
+run_lr = lambda t, c=None: f"logreg {t} | C={(best[t] if c is None else c):g}"
+FE_LR = lambda t: f"logreg {t} | FE settings (C=0.1, weighted)"
+for t in ("A", "E"):                               # the saved tuning table equals the fold scores
+    for c in C_GRID:
+        assert abs(tune.loc[(t, c), "AP"] - sc(run_lr(t, c))["ap"].mean()) < 1e-12
+assert FS["n_iter"].max() < 1000, "a logistic regression stopped at the iteration limit"
+
+# --- consistency check 1: the dummy model and the minimal model are fitted again here -----------------------------------
+MINIMAL = ["number_inpatient", "discharge_grp", "age_ord"]
+kinds_min = F.feature_kinds(MINIMAL)
+minimal = LogisticRegression(C=1.0, max_iter=1000)
+re_min, _ = M.cv_fit(X, y, fold, kinds_min, minimal, scale=True)
+re_dummy, _ = M.cv_fit(X, y, fold, kinds_E, DummyClassifier(strategy="prior"))
+assert np.allclose(re_min[M.METRICS].to_numpy(), sc("minimal")[M.METRICS].to_numpy(), atol=1e-7), "a new fit of the minimal model differs from the saved fold scores"
+assert np.allclose(re_dummy[M.METRICS].to_numpy(), sc("dummy")[M.METRICS].to_numpy(), atol=1e-12)
+assert np.allclose(sc("dummy")["ap"], [yv[fold == k].mean() for k in range(5)]), "the AP of a constant score must equal the positive rate of the fold"
+
+# --- consistency check 2: the saved out-of-fold predictions give the saved fold scores ----------------------------------
+oof = pd.read_csv(PROC / "model_oof.csv.gz")
+assert (oof["encounter_id"].to_numpy() == train.cohort["encounter_id"].to_numpy()).all() and (oof["readmit_30"].to_numpy() == yv).all() and (oof["fold"].to_numpy() == fold).all()
+CAND = {"dummy": "dummy", "minimal_lr": "minimal", "lr_E": run_lr("E"), "lr_A": run_lr("A")}
+for col, run in CAND.items():
+    again = pd.DataFrame([M.score_all(yv[fold == k], oof.loc[fold == k, col].to_numpy()) for k in range(5)])
+    assert np.allclose(again[M.METRICS].to_numpy(), sc(run)[M.METRICS].to_numpy(), atol=1e-9), f"out-of-fold predictions and fold scores disagree: {col}"
+CAL = {col: M.calibration_stats(yv, oof[col].to_numpy()) for col in CAND if col != "dummy"}
+
+# --- consistency check 3: the four corner values of the feature-set ladder of the feature-engineering stage --------------
+ladder = table("fe08_ladder").set_index(["model", "set"])
+FOUR = []
+for model, t, name, run in [("logreg", "A", "A raw baseline", FE_LR("A")), ("logreg", "E", "E selected", FE_LR("E")),
+                            ("lgbm", "A", "A raw baseline", "lgbm A | FE settings (weighted)"), ("lgbm", "E", "E selected", "lgbm E | FE settings (weighted)")]:
+    FOUR.append({"model": model, "set": t, "ap": sc(run)["ap"].mean(), "ap_fe": ladder.loc[(model, name), "pr_auc"], "roc": sc(run)["roc_auc"].mean(),
+                 "roc_fe": ladder.loc[(model, name), "roc_auc"], "lift": sc(run)["lift_top10"].mean(), "lift_fe": ladder.loc[(model, name), "lift_top10"]})
+FOUR = pd.DataFrame(FOUR)
+max_dev = float(max((FOUR["ap"] - FOUR["ap_fe"]).abs().max(), (FOUR["roc"] - FOUR["roc_fe"]).abs().max(), (FOUR["lift"] - FOUR["lift_fe"]).abs().max()))
+assert max_dev < 1e-5, "the feature-set ladder of the feature-engineering stage is not reproduced"
+p9 = table("mod09_fold_scores")
+p9 = p9[p9["partition"] == "saved folds"]
+for run9, run10 in [("logreg | E | weighted", FE_LR("E")), ("logreg | E | unweighted", run_lr("E", 0.1)), ("lgbm | E | weighted", "lgbm E | FE settings (weighted)")]:
+    assert np.allclose(p9[p9["run"] == run9].set_index("fold")["ap"], sc(run10)["ap"], atol=1e-12), f"Phase 9 and Phase 10 disagree: {run10}"
+```
+
+```{python}
+#| label: analysis
+#| code-summary: "The minimal model in full, the selection rule and the comparisons used in the text"
+# --- the minimal model fitted on the whole training split: odds ratios -----------------------------------------------------
+prep_min = F.make_preprocessor(kinds_min, scale=False).fit(X[MINIMAL])
+fit_min = LogisticRegression(C=1.0, max_iter=1000).fit(prep_min.transform(X[MINIMAL]), yv)
+free_min = LogisticRegression(C=1e6, max_iter=5000).fit(prep_min.transform(X[MINIMAL]), yv)          # the same without a penalty
+coef = pd.Series(fit_min.coef_[0], index=[n.split("__", 1)[1] for n in prep_min.get_feature_names_out()])
+coef_free = pd.Series(free_min.coef_[0], index=coef.index)
+share = X["discharge_grp"].value_counts(normalize=True) * 100
+rare = list(share[share < 1].index)
+OR = [("Prior inpatient stays (`number_inpatient`)", "per additional stay", np.exp(coef["number_inpatient"]), np.nan),
+      ("Age (`age_ord`)", "per 10-year age band", np.exp(coef["age_ord"]), np.nan)]
+for name in sorted((n for n in coef.index if n.startswith("discharge_grp_")), key=lambda n: coef[n]):
+    level = name.replace("discharge_grp_", "")
+    pooled = level == "infrequent_sklearn"
+    OR.append(("Discharge destination (`discharge_grp`)", (" and ".join(rare) + " (below 1%, pooled)") if pooled else level,
+               np.exp(coef[name] - coef["discharge_grp_Home"]), share[rare].sum() if pooled else share[level]))
+OR = pd.DataFrame(OR, columns=["input", "level", "or", "share"])
+saved_or = table("mod10_minimal_coefficients")
+assert np.allclose(saved_or["odds ratio"].to_numpy(), OR["or"].to_numpy(), atol=1e-6), "the odds ratios differ from those saved by the notebook"
+dis = OR[OR["input"].str.startswith("Discharge")].sort_values("or")
+cap_inp = float(prep_min.named_transformers_["num"].named_steps["cap"].caps_[0])
+
+# --- the selection rule, conditions (a) and (b), for each step in complexity ------------------------------------------------
+NAMES = {"dummy": "Dummy model", "minimal": "Minimal model (three inputs)", run_lr("E"): "Logistic regression, set E", run_lr("A"): "Logistic regression, set A"}
+STEPS = [("dummy", "minimal"), ("minimal", run_lr("E")), (run_lr("E"), run_lr("A"))]
+RULE = [M.rule_5b(sc(a), sc(b)) for a, b in STEPS]
+r_min, r_E, r_A = RULE
+saved_rule = table("mod10_rule_5b")
+assert np.allclose(saved_rule["AP gain of the challenger"], [r["gain"] for r in RULE], atol=1e-12)
+OTHER = {m: M.paired_gain(sc(run_lr("E")), sc(run_lr("A")), m) for m in ("roc_auc", "brier", "log_loss", "lift_top10")}      # positive = set A better
+BY_C = {c: M.paired_gain(sc(run_lr("E", c)), sc(run_lr("A", c))) for c in C_GRID}                                             # gain of set A over set E at the same C
+G_W = {t: M.paired_gain(sc(run_lr(t, 0.1)), sc(FE_LR(t))) for t in ("A", "E")}                                                # gain of the class weights at C = 0.1
+G_TUNE = {t: M.paired_gain(sc(run_lr(t, 0.1)), sc(run_lr(t))) for t in ("A", "E")}                                            # best C against C = 0.1
+floor = float(sc("dummy")["ap"].mean())
+share_min = (sc("minimal")["ap"].mean() - floor) / (sc(run_lr("E"))["ap"].mean() - floor) * 100
+spread = {t: float(tune.loc[t].loc[C_PLANNED, "AP"].max() - tune.loc[t].loc[C_PLANNED, "AP"].min()) for t in ("A", "E")}
+sd_planned = {t: (float(tune.loc[t].loc[C_PLANNED, "AP fold sd"].min()), float(tune.loc[t].loc[C_PLANNED, "AP fold sd"].max())) for t in ("A", "E")}
+gap_lgbm = float(sc("lgbm E | FE settings (weighted)")["ap"].mean() - sc(FE_LR("E"))["ap"].mean())
+wdemo = table("mod10_class_weights").set_index(["set", "class weights"])
+
+# --- the statements of the text, checked ------------------------------------------------------------------------------------
+assert best == {"A": 0.01, "E": 0.01}, "the text names C = 0.01 for both feature sets"
+assert all(min(C_GRID) < b < max(C_GRID) for b in best.values()), "the text says that the best C lies inside the grid"
+assert r_min["passes_saved_folds"] and r_E["passes_saved_folds"], "the text says that the minimal model and the logistic regression on set E pass"
+assert r_A["folds_better"] >= 4 and not r_A["gain"] > r_A["se"] and r_A["gain"] > 0, "the text says: set A ahead in at least 4 folds, by less than one standard error"
+assert OTHER["lift_top10"]["gain"] > 0 and all(OTHER[m]["gain"] < 0 for m in ("roc_auc", "brier", "log_loss")), "the text says which metrics favour which set"
+assert all(BY_C[c]["gain"] > 0 for c in C_PLANNED) and all(BY_C[c]["gain"] < 0 for c in (0.001, 0.003)), "the text says: set A ahead for C >= 0.01, set E for the two strongest penalties"
+assert all(g["gain"] < 0 for g in G_W.values()), "the text says that class weights do not improve the average precision"
+assert max(spread.values()) < min(v[0] for v in sd_planned.values()), "the text says that the choice of C moves AP by less than the fold-to-fold standard deviation"
+assert dis.iloc[0]["level"] == "Home" and dis.iloc[-1]["level"] == "Other facility", "the text names the discharge groups with the lowest and the highest odds"
+assert abs(np.exp(coef["number_inpatient"]) - np.exp(coef_free["number_inpatient"])) < 0.005, "the text says that C = 1 is almost no regularisation"
+
+revlog = revision_table("10")
+rev_main = revlog[revlog["severity"].isin(["Error", "Inaccuracy", "Omission", "Deviation"])]      # the points that changed a number or a statement, and the deviations
+K.update({
+    "n_train": f"{len(X):,}", "prev": f"{prev:.4f}", "ap_dummy": num(floor), "ap_min": num(sc("minimal")["ap"].mean()), "roc_min": num(sc("minimal")["roc_auc"].mean()),
+    "lift_min": f"{sc('minimal')['lift_top10'].mean():.2f}", "times_floor": f"{sc('minimal')['ap'].mean() / floor:.2f}", "share_min": f"{share_min:.0f}",
+    "or_inp": f"{np.exp(coef['number_inpatient']):.2f}", "or_age": f"{np.exp(coef['age_ord']):.2f}", "or_worst": f"{dis.iloc[-1]['or']:.2f}", "cap_inp": f"{cap_inp:.0f}",
+    "or_free": f"{np.exp(coef_free['number_inpatient']):.4f}", "or_pen": f"{np.exp(coef['number_inpatient']):.4f}",
+    "ap_A": num(sc(run_lr("A"))["ap"].mean()), "ap_E": num(sc(run_lr("E"))["ap"].mean()), "roc_A": num(sc(run_lr("A"))["roc_auc"].mean()), "roc_E": num(sc(run_lr("E"))["roc_auc"].mean()),
+    "sd_A": num(sc(run_lr("A"))["ap"].std()), "sd_E": num(sc(run_lr("E"))["ap"].std()),
+    "recall_E": f"{sc(run_lr('E'))['recall_top10'].mean() * 100:.1f}", "recall_min": f"{sc('minimal')['recall_top10'].mean() * 100:.1f}",
+    "bestC": f"{best['E']:g}", "spread_A": num(spread["A"]), "spread_E": num(spread["E"]), "sdp_lo": num(min(v[0] for v in sd_planned.values())), "sdp_hi": num(max(v[1] for v in sd_planned.values())),
+    "lo_A": num(tune.loc["A", "AP"].min()), "lo_E": num(tune.loc["E", "AP"].min()),
+    "tune_A": sign(G_TUNE["A"]["gain"]), "tune_E": sign(G_TUNE["E"]["gain"]), "tune_A_fb": str(G_TUNE["A"]["folds_better"]), "tune_E_fb": str(G_TUNE["E"]["folds_better"]),
+    "w_A": sign(G_W["A"]["gain"]), "w_E": sign(G_W["E"]["gain"]), "w_A_fb": str(G_W["A"]["folds_better"]), "w_E_fb": str(G_W["E"]["folds_better"]),
+    "w_mean": f"{wdemo.loc[('E', 'balanced'), 'mean predicted probability']:.3f}", "u_mean": f"{wdemo.loc[('E', 'none'), 'mean predicted probability']:.3f}",
+    "max_dev": f"{max_dev:.6f}", "gap_lgbm": sign(gap_lgbm),
+    "g_min": sign(r_min["gain"]), "g_E": sign(r_E["gain"]), "se_E": num(r_E["se"]), "fb_E": str(r_E["folds_better"]), "fb_min": str(r_min["folds_better"]),
+    "g_A": sign(r_A["gain"]), "se_A": num(r_A["se"]), "fb_A": str(r_A["folds_better"]), "abs_AE": num(abs(r_A["gain"])),
+    "iter_max": str(int(FS["n_iter"].max())), "n_fits": str(int(FS["n_iter"].notna().sum())),
+    "slope_lo": f"{min(v['slope'] for v in CAL.values()):.2f}", "slope_hi": f"{max(v['slope'] for v in CAL.values()):.2f}",
+    "n_rev": str(len(revlog)), "n_rev_fixed": str(int((revlog["status"] == "Fixed").sum())), "n_rev_ok": str(int((revlog["severity"] == "Check passed").sum())),
+    "n_rev_inacc": str(int((revlog["severity"] == "Inaccuracy").sum())), "n_rev_clar": str(int((revlog["severity"] == "Clarity").sum())),
+    "n_rev_dev": str(int((revlog["severity"] == "Deviation").sum())), "n_rev_err": str(int((revlog["severity"] == "Error").sum())),
+})
+assert K["n_rev_err"] == "0", "the text says that the revision found no error in a computed number"
+```
+
+# Summary {.unnumbered}
+
+This report describes Phase 10 of the modelling stage: the baseline models. Each later model is measured against them. I scored four baselines of increasing complexity on the five patient-grouped folds of the training split. Average precision is the primary metric, and the selection rule is the rule that was fixed in Phase 9. The test split stayed sealed. The document computes counts, tables and figures when it is rendered. It uses the project code and the result tables that the notebook of the phase saved (@sec-origin). The code behind each result is available under "Show code".
+
+* **Floor.** A dummy model gives each encounter the same score. Its average precision is `{python} K["ap_dummy"]`, which is the positive rate. Each later value is read against this floor (@sec-dummy).
+* **Minimal model.** A logistic regression with three inputs (the number of prior inpatient stays, the discharge destination and the age band) has an average precision of `{python} K["ap_min"]`. This is `{python} K["times_floor"]` times the floor (@sec-minimal).
+* **Logistic regression.** With all features and a tuned L2 penalty (C = `{python} K["bestC"]` for both feature sets), the average precision is `{python} K["ap_E"]` on the engineered set E and `{python} K["ap_A"]` on the original set A. In the planned range, the choice of C changes it by `{python} K["spread_A"]` or less. Balanced class weights do not improve it (@sec-logreg).
+* **Value of more inputs.** The logistic regression on set E is better than the minimal model by `{python} K["g_E"]` in average precision, in `{python} K["fb_E"]` of 5 folds. But the three inputs give `{python} K["share_min"]`% of the gain over the floor that the 80 features give (@sec-rule).
+* **Value of the engineered features.** For a linear model, the two feature sets differ by `{python} K["abs_AE"]` in average precision. The original set A is better in `{python} K["fb_A"]` of 5 folds, but by less than one standard error. Under the selection rule, this is not sufficient evidence, and set E is kept provisionally. The engineered features do not improve the accuracy of a linear model (@sec-value).
+* **Revision.** I checked the phase before I wrote this report. I found no error in a computed number. The most important correction extended the tuning grid (@sec-revision).
+
+# Scope and methods {#sec-method}
+
+## Position of this phase
+
+The task is to predict, at discharge, if a patient with diabetes is readmitted to hospital within 30 days [@strack2014]. Phase 9 fixed the data splits, the preprocessing, the two feature sets, the metrics and the selection rule. Phase 10 agrees with steps 6 to 9 of the modelling plan. It trains the baselines (@tbl-steps). It has two purposes. First, it sets the levels that a more complex model must be better than. Second, it uses simple models first to answer the question if the engineered features add value.
+
+```{python}
+#| label: tbl-steps
+#| tbl-cap: "Steps of Phase 10 and their status."
+md_table(pd.DataFrame([
+    ("6", "A dummy baseline that gives each encounter the same score.", "As planned", "@sec-dummy"),
+    ("6b", "A minimal model with three inputs. Added complexity must be better than this level.", "Added", "@sec-minimal"),
+    ("7", "Regularised logistic regression on the original features (set A).", "Changed: the feature-set ladder of the feature-engineering stage is reproduced first. Then C is tuned without class weights.", "@sec-logreg"),
+    ("8", "The same logistic regression on the engineered features (set E).", "Changed in the same way, with the same values of C.", "@sec-logreg"),
+    ("9", "Comparison on the same folds: do the engineered features add value?", "Changed: a confirmation with average precision as the primary metric. The selection rule decides.", "@sec-compare"),
+], columns=["Step", "Content", "Status", "Section"]), widths=[0.6, 4.6, 5.4, 1.3])
+```
+
+## The baselines
+
+```{python}
+#| label: tbl-baselines-def
+#| tbl-cap: "The four baselines, in the order of simplicity that Phase 9 fixed."
+md_table(pd.DataFrame([
+    (1, "Dummy model", "None.", "A constant score: the positive rate of the training part of the fold."),
+    (2, "Minimal model", "`number_inpatient`, `discharge_grp`, `age_ord`.", "Logistic regression, C = 1 (almost no penalty), no class weights."),
+    (3, "Logistic regression, set E", f"The {len(kinds_E)} engineered features.", f"L2 penalty, C tuned over seven values (chosen: {best['E']:g}), no class weights."),
+    (4, "Logistic regression, set A", f"The {len(kinds_A)} original features.", f"L2 penalty, C tuned over the same seven values (chosen: {best['A']:g}), no class weights."),
+], columns=["Rank", "Baseline", "Inputs", "Model"]), widths=[0.7, 2.6, 4, 5], align=["r", "l", "l", "l"])
+```
+
+All baselines are scored with `cv_fit_many()` on the five saved folds. The preprocessing (capping, imputation, standardisation and the pooling of rare levels) is therefore fitted on the training part of each fold [@pedregosa2011]. None of the `{python} K["n_fits"]` fits of a logistic regression in this phase reached the limit of 1,000 iterations (the largest number was `{python} K["iter_max"]`). The metrics are those of Phase 9: average precision (primary), ROC-AUC, Brier score, log loss, and lift and recall in the top 10% of the scores.
+
+## Origin of the numbers {#sec-origin}
+
+The cross-validation results of the logistic regressions and of LightGBM come from the notebook of the phase (`notebooks/03_task1_readmission/mod_10_baselines.ipynb`, about five minutes). The document reads them from the tables that the notebook saved. When the document is rendered, it makes four checks. It fits the dummy model and the minimal model again, and they give the saved fold scores. The out-of-fold predictions saved for Phase 11 (`data/processed/model_oof.csv.gz`) give the saved fold scores when they are scored again. The runs with the settings of the feature-engineering stage give the four corner values of its feature-set ladder again (largest deviation `{python} K["max_dev"]`). The three runs that also occur in Phase 9 have identical fold scores. The document computes the odds ratios of the minimal model when it is rendered.
+
+# Dummy model and minimal model {#sec-floor}
+
+## The floor {#sec-dummy}
+
+The dummy model gives each encounter the same score: the readmission rate of the training part of the fold. It cannot rank patients. Its average precision is `{python} K["ap_dummy"]`, which is equal to the positive rate of each validation fold. Its ROC-AUC is 0.5, and its lift is 1. These values are the floor of each metric. An average precision of 0.20 therefore means about 1.8 times the floor. It does not mean that 20% of the predictions are correct.
+
+## A model with three inputs {#sec-minimal}
+
+The feature-engineering stage showed that the signal is in a few variables. The five highest-ranked features gave a ROC-AUC of 0.657, and all 80 features gave 0.673. A model with many inputs is necessary only if it is clearly better than a model that a clinician can remember. The minimal model is a logistic regression with three inputs that are known at discharge: the number of prior inpatient stays, the discharge destination and the age band (@tbl-minimal).
+
+```{python}
+#| label: tbl-minimal
+#| tbl-cap: "The minimal model fitted on the whole training split: odds ratios. Discharge destinations are compared with a discharge home."
+LEVELS = {"Home": "Home (reference)", "Home health": "Home with home health care", "Unknown": "Not recorded", "SNF/ICF": "Skilled nursing or intermediate care facility",
+          "Other facility": "Other facility (transfer)", "Left AMA (below 1%, pooled)": "Left against medical advice (below 1%; pooled as rare level)"}
+assert set(OR.loc[OR["input"].str.startswith("Discharge"), "level"]) == set(LEVELS), "a discharge group of the model has no label in the table"
+md_table(pd.DataFrame({"Input": [i if k == 0 or OR["input"].iloc[k - 1] != i else "" for k, i in enumerate(OR["input"])],
+                       "Level or unit": [LEVELS.get(lv, lv) for lv in OR["level"]],
+                       "Odds ratio": [f"{v:.2f}" for v in OR["or"]],
+                       "Share of the training encounters": ["" if pd.isna(s) else f"{s:.1f}%" for s in OR["share"]]}),
+         widths=[4, 3.6, 1.2, 2.4], align=["l", "l", "r", "r"])
+```
+
+Each additional prior inpatient stay multiplies the odds of readmission by `{python} K["or_inp"]` (the count is capped at `{python} K["cap_inp"]`, the 99.5th percentile). Each 10-year age band multiplies them by `{python} K["or_age"]`. A discharge home has the lowest odds of all discharge destinations. A transfer to another facility has the highest odds, `{python} K["or_worst"]` times those of a discharge home. These are associations in the data. They are not causal effects. For example, the discharge destination shows partly how ill a patient is at discharge. The penalty at C = 1 has almost no effect. Without a penalty, the odds ratio for each inpatient stay is `{python} K["or_free"]` and not `{python} K["or_pen"]`. A small group of encounters has no recorded discharge destination. This group is kept as a level of its own.
+
+With these three inputs, the average precision is `{python} K["ap_min"]` (ROC-AUC `{python} K["roc_min"]`, lift in the top 10% `{python} K["lift_min"]`). This is `{python} K["times_floor"]` times the floor. The minimal model is better than the dummy model in `{python} K["fb_min"]` of 5 folds. A larger model must be better than this level. The three inputs give only a few hundred different scores. Many encounters are therefore tied at the 10% limit. The lift is computed with shared places, as Phase 9 defines it. It does not depend on the order of the rows.
+
+# Regularised logistic regression {#sec-logreg}
+
+## Reproduction of the feature-engineering stage
+
+Before I changed any setting, I fitted the logistic regression and LightGBM [@ke2017] of the feature-engineering stage with the cross-validation code of this stage, on both feature sets (@tbl-four). All four corner values of the feature-set ladder are reproduced. The two stages therefore measure the same quantity. Differences between them come from the settings and not from the code.
+
+```{python}
+#| label: tbl-four
+#| tbl-cap: "The four corner values of the feature-set ladder: this stage compared with the values that the feature-engineering stage saved (five decimals)."
+md_table(pd.DataFrame({"Model": ["Logistic regression", "", "LightGBM", ""], "Feature set": list(FOUR["set"]),
+                       "Average precision, here": [f"{v:.5f}" for v in FOUR["ap"]], "Saved": [f"{v:.5f}" for v in FOUR["ap_fe"]],
+                       "ROC-AUC, here": [f"{v:.5f}" for v in FOUR["roc"]], "Saved ": [f"{v:.5f}" for v in FOUR["roc_fe"]],
+                       "Lift, here": [f"{v:.5f}" for v in FOUR["lift"]], "Saved  ": [f"{v:.5f}" for v in FOUR["lift_fe"]]}),
+         widths=[2.2, 1.2, 2, 1.2, 1.5, 1.2, 1.3, 1.2], align=["l", "l", "r", "r", "r", "r", "r", "r"])
+```
+
+## Tuning of the regularisation {#sec-tuning}
+
+I tuned the strength of the L2 penalty without class weights. The plan gave five values of C, from 0.01 to 1. In the first run, the best value was at the lower edge of this grid for both feature sets. This shows only that the grid ends too early. I therefore added two stronger values, 0.001 and 0.003, in the revision (@sec-revision). Both feature sets got the same seven values (@tbl-tuning, @fig-tuning).
+
+```{python}
+#| label: tbl-tuning
+#| tbl-cap: "Average precision of the logistic regression for seven values of C (mean ± standard deviation over five folds; no class weights). The two smallest values were added in the revision."
+md_table(pd.DataFrame({"C": [f"{c:g}" + (" (added)" if c not in C_PLANNED else "") for c in C_GRID],
+                       "Set A: average precision": [pm(tune.loc[("A", c), "AP"], tune.loc[("A", c), "AP fold sd"]) for c in C_GRID],
+                       "Set A: ROC-AUC": [num(tune.loc[("A", c), "ROC-AUC"]) for c in C_GRID],
+                       "Set E: average precision": [pm(tune.loc[("E", c), "AP"], tune.loc[("E", c), "AP fold sd"]) for c in C_GRID],
+                       "Set E: ROC-AUC": [num(tune.loc[("E", c), "ROC-AUC"]) for c in C_GRID]}),
+         widths=[1.6, 2.6, 1.6, 2.6, 1.6], align=["l", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-tuning
+#| fig-cap: "Average precision of the logistic regression against the strength of the penalty (mean of five folds; whiskers: ± one standard deviation between folds). The shaded values were added in the revision."
+#| fig-alt: "Line chart with seven values of C on a logarithmic axis. Both lines increase quickly from the smallest value to a maximum at 0.01. Then they decrease very little towards 1. From 0.01, the line of set A is a little above the line of set E. The whiskers are several times longer than the distance between the lines."
+fig, ax = plt.subplots(figsize=(6.5, 3))
+for off, (t, col, lab) in zip((-0.025, 0.025), [("A", "#6B7785", "set A (original features)"), ("E", BLUE, "set E (engineered features)")]):
+    ax.errorbar(np.log10(C_GRID) + off, tune.loc[t, "AP"], yerr=tune.loc[t, "AP fold sd"], fmt="o-", color=col, capsize=3, lw=1.4, ms=4.5, label=lab)
+ax.axvspan(np.log10(min(C_GRID)) - 0.2, np.log10(0.01) - 0.24, color=GREY, alpha=0.25, lw=0)
+ax.set_xlim(np.log10(min(C_GRID)) - 0.2, np.log10(max(C_GRID)) + 0.2)
+ax.set_xticks(np.log10(C_GRID))
+ax.set_xticklabels([f"{c:g}" for c in C_GRID])
+ax.set_xlabel("C (left: strong penalty, right: weak penalty)")
+ax.set_ylabel("average precision")
+ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.24), ncol=2)
+ax.grid(axis="x", visible=False)
+show()
+```
+
+For both feature sets, the highest mean average precision is at C = `{python} K["bestC"]`. This value is now inside the grid. The stronger penalties score lower (down to `{python} K["lo_A"]` for set A and `{python} K["lo_E"]` for set E at C = 0.001), and the weaker penalties also score lower. In the planned range from 0.01 to 1, the choice of C changes the average precision by `{python} K["spread_A"]` for set A and `{python} K["spread_E"]` for set E. This is less than the standard deviation between folds (`{python} K["sdp_lo"]` to `{python} K["sdp_hi"]`). The feature-engineering stage used C = 0.1. Compared with that value, the chosen value gains `{python} K["tune_A"]` (set A, better in `{python} K["tune_A_fb"]` of 5 folds) and `{python} K["tune_E"]` (set E, `{python} K["tune_E_fb"]` of 5 folds). On these data, the strength of the penalty is not where a linear model gains or loses, if the penalty is not too strong.
+
+## Class weights
+
+The grid contains C = 0.1 without class weights. The model of the feature-engineering stage is C = 0.1 with balanced class weights. The two models differ only in the weights. Balanced weights change the average precision by `{python} K["w_A"]` for set A (the weighted model is better in `{python} K["w_A_fb"]` of 5 folds) and by `{python} K["w_E"]` for set E (`{python} K["w_E_fb"]` of 5 folds). The mean predicted probability increases from `{python} K["u_mean"]` to `{python} K["w_mean"]`. This repeats the finding of Phase 9 for a second feature set. I therefore kept the baselines without class weights. Step 13 is the formal comparison for the final candidate.
+
+# Comparison of the baselines {#sec-compare}
+
+```{python}
+#| label: tbl-baselines
+#| tbl-cap: "The four baselines on the five saved folds (mean ± standard deviation over the folds for average precision and ROC-AUC; the calibration slope is computed from the out-of-fold predictions)."
+rows = []
+for col, run in CAND.items():
+    s_ = sc(run)
+    rows.append((NAMES[run], pm(s_["ap"].mean(), s_["ap"].std()), pm(s_["roc_auc"].mean(), s_["roc_auc"].std()), num(s_["brier"].mean()), num(s_["log_loss"].mean()),
+                 f"{s_['lift_top10'].mean():.2f}", f"{s_['recall_top10'].mean() * 100:.1f}%", "–" if col == "dummy" else f"{CAL[col]['slope']:.2f}"))
+md_table(pd.DataFrame(rows, columns=["Baseline", "Average precision", "ROC-AUC", "Brier score", "Log loss", "Lift, top 10%", "Recall, top 10%", "Calibration slope"]),
+         widths=[3, 2.2, 2.2, 1.2, 1.1, 1.1, 1.2, 1.3], align=["l", "r", "r", "r", "r", "r", "r", "r"])
+```
+
+```{python}
+#| label: fig-baselines
+#| fig-cap: "Average precision of the four baselines (left; whiskers: ± one standard deviation between folds) and the share of all readmissions found among the 10% highest scores (right). Dashed lines: a model with no skill."
+#| fig-alt: "Two bar charts with four bars each. In both charts, the bar of the dummy model is on the dashed line of a model with no skill. The bars of the minimal model and of the two logistic regressions are about twice as high and almost equal to each other."
+fig, axes = plt.subplots(1, 2, figsize=(8.5, 3))
+short = ["Dummy", "Minimal\n(3 inputs)", "Logistic reg.\nset E", "Logistic reg.\nset A"]
+cols = [GREY, TEAL, BLUE, "#6B7785"]
+ap_m, ap_s = [sc(r)["ap"].mean() for r in CAND.values()], [sc(r)["ap"].std() for r in CAND.values()]
+rec = [sc(r)["recall_top10"].mean() * 100 for r in CAND.values()]
+axes[0].bar(short, ap_m, yerr=ap_s, color=cols, capsize=3)
+axes[0].axhline(prev, color=RED, ls="--", lw=1.2)
+for i, v in enumerate(ap_m):
+    axes[0].text(i, v + ap_s[i] + 0.004, f"{v:.4f}", ha="center", fontsize=8.5)
+axes[0].set_ylim(0, max(ap_m) * 1.2)
+axes[0].set_ylabel("average precision")
+axes[1].bar(short, rec, color=cols)
+axes[1].axhline(10, color=RED, ls="--", lw=1.2)
+for i, v in enumerate(rec):
+    axes[1].text(i, v + 0.5, f"{v:.1f}%", ha="center", fontsize=8.5)
+axes[1].set_ylim(0, max(rec) * 1.2)
+axes[1].set_ylabel("% of all readmissions found")
+for ax in axes:
+    ax.grid(axis="x", visible=False)
+    ax.tick_params(axis="x", labelsize=8.5)
+plt.tight_layout()
+show()
+```
+
+Each feature set enters the comparison with its best value of C (@tbl-baselines, @fig-baselines). When the 10% highest scores are flagged, the logistic regression on set E finds `{python} K["recall_E"]`% of all readmissions. The minimal model finds `{python} K["recall_min"]`%. A model with no skill finds 10%. The calibration slopes of the three models are between `{python} K["slope_lo"]` and `{python} K["slope_hi"]`. Phase 12 examines the calibration.
+
+## The selection rule applied to the baselines {#sec-rule}
+
+I applied the selection rule of Phase 9 to each step in complexity (@tbl-rule, @fig-paired). Only conditions (a) and (b) are applied in this phase. Condition (c), the confirmation on the two additional fold partitions, is kept for the final shortlist in step 14. The outcomes are therefore provisional.
+
+```{python}
+#| label: tbl-rule
+#| tbl-cap: "The selection rule applied to each step in complexity (paired differences in average precision over the five saved folds). Condition (a): better in 4 or 5 of 5 folds. Condition (b): gain larger than one standard error."
+md_table(pd.DataFrame([(NAMES[a], NAMES[b], sign(r["gain"]), num(r["se"]), f"{r['folds_better']} of 5", "yes" if r["folds_better"] >= 4 else "no", "yes" if r["gain"] > r["se"] else "no",
+                        "the challenger takes the place" if r["passes_saved_folds"] else "the simpler candidate is kept") for (a, b), r in zip(STEPS, RULE)],
+                      columns=["Simpler candidate", "Challenger", "Gain of the challenger", "Standard error", "Folds in which it is better", "(a)", "(b)", "Provisional outcome"]),
+         widths=[2.6, 2.6, 1.4, 1.2, 1.5, 0.6, 0.6, 2.6], align=["l", "l", "r", "r", "r", "l", "l", "l"])
+```
+
+```{python}
+#| label: fig-paired
+#| fig-cap: "Paired differences in average precision in each fold: the logistic regression on set E minus the minimal model, and the logistic regression on set A minus that on set E."
+#| fig-alt: "Grouped bar chart with five folds. The bars for set E minus the minimal model are positive in all five folds and reach about 0.013. The bars for set A minus set E are much smaller. They are positive in four folds and negative in one."
+fig, ax = plt.subplots(figsize=(6.5, 2.9))
+pairs = [(run_lr("E"), "minimal", BLUE, "logistic regression on set E minus minimal model"), (run_lr("A"), run_lr("E"), "#6B7785", "logistic regression: set A minus set E")]
+for off, (b, a, col, lab) in zip((-0.18, 0.18), pairs):
+    ax.bar(np.arange(5) + off, (sc(b)["ap"] - sc(a)["ap"]).to_numpy(), width=0.34, color=col, label=lab)
+ax.axhline(0, color="#333", lw=1)
+ax.set_xticks(range(5))
+ax.set_xticklabels([f"fold {k}" for k in range(5)])
+ax.set_ylabel("difference in average precision")
+ax.legend(frameon=False, loc="upper left", fontsize=8.5)
+ax.grid(axis="x", visible=False)
+show()
+```
+
+The minimal model is better than the dummy model by `{python} K["g_min"]` in all five folds. The logistic regression on set E is better than the minimal model by `{python} K["g_E"]` (standard error `{python} K["se_E"]`), in `{python} K["fb_E"]` of 5 folds. The 80 features add ranking skill beyond the three inputs, and the logistic regression on set E takes the place. But the size of this gain must be kept in proportion. The three inputs give `{python} K["share_min"]`% of the gain over the floor that the 80 features give.
+
+## Do the engineered features add value? {#sec-value}
+
+The logistic regression on the original set A is the next challenger. Its average precision is `{python} K["ap_A"]`, and that of set E is `{python} K["ap_E"]`. The gain is `{python} K["g_A"]` with a standard error of `{python} K["se_A"]`. Set A is better in `{python} K["fb_A"]` of 5 folds, so condition (a) holds. But the gain is smaller than its standard error, so condition (b) fails. Under the rule, this is not sufficient evidence for the more complex candidate. The simpler set E is therefore kept provisionally.
+
+```{python}
+#| label: tbl-setcompare
+#| tbl-cap: "Set A compared with set E for the logistic regression, each at its best C: paired gain of set A in each metric (positive values favour set A; for the Brier score and the log loss, a positive value means a lower score)."
+labels = {"ap": "Average precision", "roc_auc": "ROC-AUC", "brier": "Brier score", "log_loss": "Log loss", "lift_top10": "Lift in the top 10%"}
+md_table(pd.DataFrame([(labels[m], f"{g['gain']:+.5f}".replace("-", "−"), f"{g['se']:.5f}", f"{g['folds_better']} of 5", "set A" if g["gain"] > 0 else "set E")
+                       for m, g in {"ap": r_A, **OTHER}.items()], columns=["Metric", "Gain of set A over set E", "Standard error", "Folds in which A is better", "Ahead"]),
+         widths=[2.6, 2.2, 1.6, 2.2, 1.2], align=["l", "r", "r", "r", "l"])
+```
+
+The other metrics do not all show the same direction (@tbl-setcompare). Set A is better in the lift in the top 10%. Set E is better in ROC-AUC, Brier score and log loss. The sign of the difference in average precision also changes with the strength of the penalty. Set A is better for C of 0.01 and more, and set E is better for the two strongest penalties. For a linear model, the engineered features therefore do not improve the accuracy. The original features are nominally a little better in average precision, by `{python} K["abs_AE"]`. But the standard deviation between folds is `{python} K["sd_E"]` to `{python} K["sd_A"]`. Phase 9 found no sign that the cross-validated score of set E is too high for logistic regression. This comparison is therefore not biased in favour of set E. The result confirms the finding of the feature-engineering stage, now with average precision as the primary metric and with tuned models without class weights. Set E does not give more accuracy. It gives a smaller and documented set of model columns.
+
+# Revision {#sec-revision}
+
+I checked the phase after the notebook was run and before I wrote this report. @tbl-revision gives the `{python} len(rev_main)` points that changed a statement or a choice, or that are a deviation from the plan.
+
+* **Statements and choices.** The results did not support `{python} K["n_rev_inacc"]` statements or choices as they were written. I corrected them.
+* **Tuning grid.** This is the most important correction (point 7). The best value of the grid was at its edge. I added two stronger values.
+* **Plan.** `{python} K["n_rev_dev"]` points are deviations from the plan (@sec-deviations).
+* **Result.** I found no error in a computed number. The numbers in this report are those of the corrected run.
+
+The other `{python} len(revlog) - len(rev_main)` points were checks that passed, or changes of wording and display. The complete log is `reports/tables/mod10_revision_log.csv`.
+
+```{python}
+#| label: tbl-revision
+#| tbl-cap: "Revision of Phase 10: the points that changed a statement or a choice, and the deviations from the plan. The numbers are those of the complete log."
+md_table(rev_main.drop(columns="status").rename(columns={"no": "No.", "area": "Area", "finding": "Finding", "severity": "Class", "action": "Action"}),
+         widths=[0.6, 1.8, 5.4, 1.3, 4.6], align=["r", "l", "l", "l", "l"])
+```
+
+# Deviations from the plan {#sec-deviations}
+
+```{python}
+#| label: tbl-deviations
+#| tbl-cap: "Deviations of Phase 10 from the adjusted modelling plan."
+md_table(pd.DataFrame([
+    ("Values of C", "Five values, from 0.01 to 1.", "Seven values, from 0.001 to 1. I added the two stronger penalties in the revision, because the best value was at the edge of the planned grid. Both feature sets got the same seven values."),
+    ("Condition (c) of the selection rule", "A challenger must also keep its gain on the two additional fold partitions.",
+     "Not applied in this phase. The additional partitions are kept for the final shortlist (step 14). The outcomes of @tbl-rule are provisional."),
+    ("LightGBM in a phase of baselines", "LightGBM is the subject of Phase 11.",
+     "I fitted the LightGBM of the feature-engineering stage one time on each feature set, with its settings unchanged. This gives the four corner values of the feature-set ladder again in one place. It was not tuned and not compared with the baselines."),
+], columns=["Subject", "Plan", "What was done"]), widths=[2.2, 3.2, 6.6])
+```
+
+# Actions to do in Phase 11 {#sec-actions}
+
+1. **I will challenge the current holder.** After this phase, the logistic regression on set E holds the place provisionally (C = `{python} K["bestC"]`, average precision `{python} K["ap_E"]`). A tuned LightGBM must satisfy the selection rule against it. With the settings of the feature-engineering stage, LightGBM is `{python} K["gap_lgbm"]` better than logistic regression on set E. Tuning must confirm this.
+2. **I will tune both feature sets with the same search budget**, as I did here with the values of C.
+3. **I will check the edges of the search space.** If the best configuration is at the edge of a range, I will extend the range before I accept the configuration (point 7 of the revision).
+4. **I will tune without class weights.** I will compare the weights only for the tuned configuration (step 13). For logistic regression, the weights decreased the average precision on both feature sets.
+5. **I will apply condition (c) in step 14** to each provisional outcome of this phase, with the two additional fold partitions.
+6. **I will use the saved out-of-fold predictions** of the four baselines (`data/processed/model_oof.csv.gz`) for the calibration analysis of Phase 12. I will add those of the LightGBM candidates.
+
+# Limitations {#sec-limitations}
+
+```{python}
+#| label: tbl-limitations
+#| tbl-cap: "Limitations of the baselines and how they are handled."
+md_table(pd.DataFrame([
+    ("Choice of the three inputs", "I chose the inputs of the minimal model with the importance ranking of the feature-engineering stage. That ranking was computed on the same training split.",
+     "The cross-validated score of the minimal model can be a little too high. It will be evaluated on the test split as a comparator."),
+    ("Provisional outcomes", "The rule was applied with conditions (a) and (b) only.", "Condition (c) will be applied to the final shortlist in step 14."),
+    ("Form of the linear model", "The logistic regression has an L2 penalty and no interactions or non-linear terms.",
+     "Phase 11 (LightGBM) examines non-linear effects and interactions. If the final model is linear, I will examine one-hot age bands and the product of age and prior inpatient stays again."),
+    ("Near-ties in the tuning", f"Neighbouring values of C differ by much less than the standard deviation between folds. The chosen value is the one with the highest mean, as the rule requires.",
+     "The choice between such values has no practical consequence. It is reported as it is."),
+    ("Odds ratios", "The odds ratios of the minimal model are associations. The discharge destination shows partly the condition of the patient at discharge.", "They are not read as causal effects."),
+    ("Small differences", f"The difference between the two feature sets ({K['abs_AE']} in average precision) is much smaller than the expected precision of the test split.",
+     "I will compare the two feature sets on the test split with a paired bootstrap over patients (step 22b)."),
+], columns=["Area", "Observation", "Consequence or handling"]), widths=[2.2, 5.4, 5])
+```
+
+# Reproducibility {#sec-reproducibility}
+
+```{python}
+#| label: tbl-env
+#| tbl-cap: "Python and package versions. SHA-256 fingerprint (first 20 characters) of the files that this render used."
+md_table(env_table([ROOT / "Data_raw" / "diabetic_data.csv", PROC / "splits.csv", PROC / "feature_sets.json", PROC / "model_oof.csv.gz",
+                    TABLE_DIR / "mod10_fold_scores.csv", TABLE_DIR / "mod10_revision_log.csv"]), widths=[5, 5])
+```
+
+The document computes @tbl-env when it is rendered. The logistic regressions are deterministic, and LightGBM uses the seed 42. `requirements.lock.txt` gives the package versions. These commands reproduce the phase:
+
+```powershell
+python run_model.py 10                     # self-test of src/modeling.py, then the notebook (about five minutes)
+python render_report.py 03_task1_10_baselines_report    # renders this report
+```
+
+The notebook contains the complete analysis with all tables and figures. This report is the short version.
+
+# References {.unnumbered}

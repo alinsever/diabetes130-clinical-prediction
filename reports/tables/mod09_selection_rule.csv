@@ -1,0 +1,9 @@
+item,rule
+primary metric,mean average precision over the five saved folds
+(a) consistency,paired gain positive in at least 4 of 5 folds
+(b) size,mean paired gain larger than one standard error of the paired difference (sd of the 5 differences / sqrt(5))
+(c) confirmation,mean paired gain positive on each extra partition (seeds 44 and 45)
+ties,"the simpler candidate is kept: logistic regression before LightGBM, set E before set A, no class weights before class weights"
+procedure,candidates are challenged in the order of simplicity; each is compared with the current holder; the last holder is selected
+hyperparameters,highest mean AP on the saved folds within a model family; labelled optimistic
+not used for selection,"the test split; ROC-AUC, Brier score and lift are reported but do not decide"

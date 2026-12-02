@@ -1,0 +1,9 @@
+,auc_30d,auc_any
+LEAKY  - not the patient's last encounter,0.7357558062235393,0.8127703511310584
+LEAKY  - number of encounters of the patient,0.7259993704190384,0.7871181696572287
+LEAKY  - position of this encounter within the patient,0.5928952407220296,0.5945719453404696
+RISKY  - encounter_id (raw number),0.508246673704359,0.5127903968997536
+RISKY  - patient_nbr (raw number),0.509573597794593,0.5510975544908336
+OK     - number_inpatient (previous year),0.6060691087347292,0.6111125606504352
+OK     - time_in_hospital,0.5462675599800557,0.535035758549571
+OK     - num_medications,0.5416039818452418,0.5408509535680579

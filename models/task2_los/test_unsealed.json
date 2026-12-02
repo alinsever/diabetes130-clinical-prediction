@@ -1,0 +1,8 @@
+{
+ "opened": "2026-11-30 14:11:52",
+ "lock_sha256": "afcfb446885b85687ef897570fd73efe6fd16196c7f1c5f33e95560c78dcd1da",
+ "encounters": 20370,
+ "patients": 14305,
+ "predictions": "data/processed/task2_los_test_predictions.csv.gz",
+ "predictions_sha256": "b3e64c6e9cb7eece1176704dffb2e52a8f719bd557af37f9a06ab6e5e94ade28"
+}

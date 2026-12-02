@@ -1,0 +1,7 @@
+id,kind,what,added_columns,roc_auc,roc_auc_sd,change_roc_auc,apparent_gain_as_multiple_of_the_real_gain
+correct,reference,"Permitted inputs, folds by patient.",,0.6266731769121472,0.005459168359638014,0.0,0.0
+encounter_split,hazard,"The data are split by encounter, so the same patient is in the training part and in the validation part.",,0.6297107437409379,0.004312063662930379,0.00303756682879075,0.0239795582840511
+dose_columns,hazard,The 23 drug columns are used as inputs. A dose that went up or down is a change by definition.,23 drug columns,0.9997450733307962,0.00019941685498844094,0.373071896418649,2.945153074335453
+diabetes_med_flag,hazard,The column diabetesMed is used as an input. Without diabetes medication there is no change.,diabetesMed,0.7780190974973183,0.004452760176348419,0.15134592058517116,1.1947748076937825
+during_stay_columns,hazard,"Columns of the stay (counts, laboratory results, length of stay) are used as inputs.","time_in_hospital, num_lab_procedures, num_procedures, num_medications, number_diagnoses, max_glu_serum, A1Cresult",0.7184743607041373,0.004291783228801234,0.09180118379199009,0.724708940201743
+admitting_diagnosis,sensitivity,diag_1 is added as a proxy for the reason of the admission.,diag_1,0.642237076730949,0.0034172168536112007,0.015563899818801796,0.12286657837275188

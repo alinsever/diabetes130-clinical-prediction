@@ -1,0 +1,48 @@
+column,mean drop in AP,group
+number_inpatient,0.07415443464453877,Prior visits
+discharge_disposition_id,0.05007490493488671,Discharge destination
+payer_code,0.00855625729224277,Payer and specialty
+diag_1,0.0056931470174678474,Diagnosis codes
+medical_specialty,0.00554122026971407,Payer and specialty
+diag_3,0.003500759116280161,Diagnosis codes
+number_diagnoses,0.0032745936940964506,Stay and clinical activity
+number_emergency,0.0030085657239786955,Prior visits
+admission_type_id,0.0026802906588675513,Admission type and source
+diabetesMed,0.0026086865728176035,Diabetes medication
+time_in_hospital,0.0024661136193934396,Stay and clinical activity
+num_lab_procedures,0.0022121258211106275,Stay and clinical activity
+diag_2,0.001983983815653767,Diagnosis codes
+admission_source_id,0.0019228311175876534,Admission type and source
+num_procedures,0.0018164029939230276,Stay and clinical activity
+A1Cresult,0.0017370582837316461,Laboratory results
+race,0.0013998721771605494,Demographics
+insulin,0.0013402472484585703,Diabetes medication
+metformin,0.0006682769025131874,Diabetes medication
+age,0.0006206625336008075,Demographics
+number_outpatient,0.0005957413544428081,Prior visits
+weight,0.00047587593818506637,Weight
+num_medications,0.00043644834842833656,Stay and clinical activity
+glimepiride,0.0003440820867074701,Diabetes medication
+max_glu_serum,0.00029159464619161747,Laboratory results
+gender,0.00028643274800493337,Demographics
+acarbose,7.304710782685131e-05,Diabetes medication
+rosiglitazone,2.4646351376444997e-05,Diabetes medication
+glyburide-metformin,2.4028879554888193e-05,Diabetes medication
+repaglinide,1.748405366398531e-05,Diabetes medication
+chlorpropamide,0.0,Diabetes medication
+glimepiride-pioglitazone,0.0,Diabetes medication
+glipizide-metformin,0.0,Diabetes medication
+examide,0.0,Diabetes medication
+citoglipton,0.0,Diabetes medication
+tolazamide,0.0,Diabetes medication
+acetohexamide,0.0,Diabetes medication
+tolbutamide,0.0,Diabetes medication
+miglitol,0.0,Diabetes medication
+metformin-rosiglitazone,0.0,Diabetes medication
+troglitazone,0.0,Diabetes medication
+metformin-pioglitazone,0.0,Diabetes medication
+nateglinide,-2.396413458916058e-05,Diabetes medication
+glyburide,-2.844612441180727e-05,Diabetes medication
+pioglitazone,-0.00018228149355837276,Diabetes medication
+change,-0.0004347297219745139,Diabetes medication
+glipizide,-0.0005707553679912436,Diabetes medication

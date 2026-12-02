@@ -1,0 +1,14 @@
+rule,rows_failing,pct_rows,comment
+50+ medications in one stay,485,0.47658353477585835,extreme but possible
+Hospice discharge but labelled readmitted,86,0.08450759585716251,rare but possible; hospice patients are normally not at risk
+100+ lab procedures in one stay,77,0.07566377768606411,extreme but possible
+Newborn admission but age 10+,9,0.008843818171098403,contradiction
+Negative value in any numeric column,0,0.0,impossible
+number_diagnoses smaller than the number of diag_1..3 filled in,0,0.0,contradiction
+number_diagnoses < 1,0,0.0,every stay has at least one diagnosis
+time_in_hospital outside 1-14 days,0,0.0,documented range
+Expired (died) at discharge but labelled readmitted,0,0.0,a dead patient cannot be readmitted
+diabetesMed = Yes but no drug prescribed,0,0.0,contradiction
+diabetesMed = No but a drug is prescribed,0,0.0,contradiction
+0 lab procedures,0,0.0,"possible, unusual"
+change = No but a dose went Up/Down,0,0.0,contradiction

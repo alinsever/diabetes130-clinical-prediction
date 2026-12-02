@@ -1,0 +1,3 @@
+part,encounters,patients,positives,positive rate
+training split (development),79474,55991,9051,0.11388630243853336
+test split,19869,13999,2263,0.11389601892395189
