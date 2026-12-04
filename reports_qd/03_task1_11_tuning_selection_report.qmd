@@ -111,7 +111,7 @@ import sys
 from pathlib import Path
 
 # Walk up from the current folder to the project root (the folder that contains src/features.py),
-# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+# so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.
 ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
 sys.path.insert(0, str(ROOT / "src"))
 from eda_helpers import *          # np, pd, plt, sns, colours, show

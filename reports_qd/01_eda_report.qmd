@@ -67,7 +67,7 @@ from pathlib import Path
 from IPython.display import Markdown, display
 
 # Walk up from the current folder to the project root (the folder that contains src/eda_helpers.py),
-# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+# so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.
 ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "eda_helpers.py").exists())
 sys.path.insert(0, str(ROOT / "src"))
 from eda_helpers import *          # np, pd, plt, sns, stats, load_raw, load_clean, rate_by, constants, ...
@@ -766,7 +766,7 @@ md_table(pd.DataFrame({
 All random operations use fixed seeds (permutations for the noise floor: 0–4; random split: 0–4; grouped split: 0; stratified grouped folds: 42). `requirements.lock.txt` gives the exact package versions. The document is rendered from the project folder with the virtual environment active:
 
 ```powershell
-python render_report.py          # renders reports/01_eda_report.qmd -> reports/01_eda_report.html
+python render_report.py          # renders reports_qd/01_eda_report.qmd -> quarto_book/01_eda_report.html
 ```
 
 The eight notebooks in `notebooks/01_eda/` contain the complete analysis with all figures and tables. This report is the short version.

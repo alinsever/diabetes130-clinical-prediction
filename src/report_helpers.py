@@ -1,4 +1,4 @@
-"""Helpers shared by the Quarto reports (reports/00_summary.qmd, 01_eda_report.qmd, 02_fe_report.qmd, 03_task1_*_report.qmd ... 05_task3_medchange_report.qmd).
+"""Helpers shared by the Quarto reports (reports_qd/00_summary.qmd, 01_eda_report.qmd, 02_fe_report.qmd, 03_task1_*_report.qmd ... 05_task3_medchange_report.qmd).
 
 All reports import the table helper and the figure style from here, so that each exists once.
 """

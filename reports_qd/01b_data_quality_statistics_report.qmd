@@ -112,7 +112,7 @@ md_table(pd.DataFrame({"Column": [f"`{c}`" for c in summ["column"]], "Tests": su
                        "Strongest link": [f"`{a}` ({e:.2f})" for a, e in zip(summ["strongest_against"], summ["strongest_effect"])], "Class": summ["class"]}), widths=[5, 2, 2, 3, 5, 6])
 ```
 
-![Effect size of each test: the missing indicator of a column (row) against another column (column).](figures/02b_missing_effect_heatmap.png){#fig-heatmap width=100%}
+![Effect size of each test: the missing indicator of a column (row) against another column (column).](../reports/figures/02b_missing_effect_heatmap.png){#fig-heatmap width=100%}
 
 ```{python}
 #| label: tbl-structural

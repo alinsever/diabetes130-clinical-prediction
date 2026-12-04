@@ -112,7 +112,7 @@ from pathlib import Path
 from IPython.display import Markdown, display
 
 # Walk up from the current folder to the project root (the folder that contains src/features.py),
-# so the report renders from reports/ - or from any folder of a Quarto book inside the project.
+# so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.
 ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "src" / "features.py").exists())
 sys.path.insert(0, str(ROOT / "src"))
 from eda_helpers import *          # np, pd, plt, sns, load_raw, constants (ID_COLS, MED_COLS, ...), colours, show
@@ -1347,7 +1347,7 @@ All random operations use fixed seeds. The seeds are 42 and 43 for the assignmen
 
 ```powershell
 python run_fe.py                       # about 45-60 minutes; writes data/processed/ and reports/tables/fe*
-python render_report.py 02_fe_report      # renders reports/02_fe_report.qmd -> reports/02_fe_report.html
+python render_report.py 02_fe_report      # renders reports_qd/02_fe_report.qmd -> quarto_book/02_fe_report.html
 ```
 
 The notebooks contain the complete analysis with more figures and tables. This report is the short version.

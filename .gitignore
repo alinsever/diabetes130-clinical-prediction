@@ -1,8 +1,10 @@
-@'
 .venv/
 __pycache__/
 .ipynb_checkpoints/
 .quarto/
-Alin_Sever_preliminary-study.pdf
-'@ | Out-File .gitignore -Encoding ascii
 .env
+Alin_Sever_preliminary-study.pdf
+
+# Quarto writes beside the source before render_report.py moves the result to quarto_book/
+reports_qd/*.html
+reports_qd/*_files/

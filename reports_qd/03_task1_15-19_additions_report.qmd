@@ -108,7 +108,7 @@ SHOWN.add("@tbl-missing", "mod15_methods_summary")
 md_table(method_table(m15, "own_level"), widths=[7, 4, 3, 4, 2, 3, 2])
 ```
 
-![Change of the average precision against 'a level of its own' (five folds, ± one standard error).](figures/mod15_methods_gain.png){#fig-missing width=92%}
+![Change of the average precision against 'a level of its own' (five folds, ± one standard error).](../reports/figures/mod15_methods_gain.png){#fig-missing width=92%}
 
 ```{python}
 #| label: tbl-accuracy
@@ -150,7 +150,7 @@ SHOWN.add("@tbl-imbalance", "mod16_summary")
 md_table(pd.DataFrame(rows), widths=[8, 4, 3, 4, 3, 2, 2, 3])
 ```
 
-![Average precision of each method (mean of five folds ± standard deviation). The dashed line is the uncorrected model.](figures/mod16_average_precision.png){#fig-imbalance width=92%}
+![Average precision of each method (mean of five folds ± standard deviation). The dashed line is the uncorrected model.](../reports/figures/mod16_average_precision.png){#fig-imbalance width=92%}
 
 ```{python}
 #| label: tbl-operating
@@ -200,7 +200,7 @@ md_table(pd.DataFrame(rows), widths=[4, 2, 2, 2, 5, 5, 2, 2])
 
 Payer codes that are too small to evaluate: `{python} K["small"]`.
 
-![ROC-AUC of the locked model by payer on the test split (95% interval).](figures/mod17_payer_roc_auc.png){#fig-payer width=70%}
+![ROC-AUC of the locked model by payer on the test split (95% interval).](../reports/figures/mod17_payer_roc_auc.png){#fig-payer width=70%}
 
 ## The cost of each hazard
 

@@ -6,7 +6,7 @@
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
-<meta name="dcterms.date" content="2026-12-01">
+<meta name="dcterms.date" content="2026-12-04">
 
 <title>Exploratory Data Analysis of the Diabetes 130-US Hospitals Dataset</title>
 <style>
@@ -2282,7 +2282,7 @@ vertical-align: -.125em;
     <div>
     <div class="quarto-title-meta-heading">Published</div>
     <div class="quarto-title-meta-contents">
-      <p class="date">1 December 2026</p>
+      <p class="date">4 December 2026</p>
     </div>
   </div>
   
@@ -2303,7 +2303,7 @@ vertical-align: -.125em;
 <span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> IPython.display <span class="im">import</span> Markdown, display</span>
 <span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="co"># Walk up from the current folder to the project root (the folder that contains src/eda_helpers.py),</span></span>
-<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports/ - or from any folder of a Quarto book inside the project.</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.</span></span>
 <span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>ROOT <span class="op">=</span> <span class="bu">next</span>(p <span class="cf">for</span> p <span class="kw">in</span> [Path.cwd(), <span class="op">*</span>Path.cwd().parents] <span class="cf">if</span> (p <span class="op">/</span> <span class="st">&quot;src&quot;</span> <span class="op">/</span> <span class="st">&quot;eda_helpers.py&quot;</span>).exists())</span>
 <span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>sys.path.insert(<span class="dv">0</span>, <span class="bu">str</span>(ROOT <span class="op">/</span> <span class="st">&quot;src&quot;</span>))</span>
 <span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> eda_helpers <span class="im">import</span> <span class="op">*</span>          <span class="co"># np, pd, plt, sns, stats, load_raw, load_clean, rate_by, constants, ...</span></span>
@@ -3816,7 +3816,7 @@ Table 10: Python and package versions. SHA-256 fingerprint (first 20 characters
 </div>
 </div>
 <p>All random operations use fixed seeds (permutations for the noise floor: 0–4; random split: 0–4; grouped split: 0; stratified grouped folds: 42). <code>requirements.lock.txt</code> gives the exact package versions. The document is rendered from the project folder with the virtual environment active:</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb22"><pre class="sourceCode powershell code-with-copy"><code class="sourceCode powershell"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a>python render_report<span class="op">.</span><span class="fu">py</span>          <span class="co"># renders reports/01_eda_report.qmd -&gt; reports/01_eda_report.html</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb22"><pre class="sourceCode powershell code-with-copy"><code class="sourceCode powershell"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a>python render_report<span class="op">.</span><span class="fu">py</span>          <span class="co"># renders reports_qd/01_eda_report.qmd -&gt; quarto_book/01_eda_report.html</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <p>The eight notebooks in <code>notebooks/01_eda/</code> contain the complete analysis with all figures and tables. This report is the short version.</p>
 </section>
 <section id="references" class="level1 unnumbered">
@@ -4355,7 +4355,7 @@ Strack, Beata, Jonathan P. DeShazo, Chris Gennings, Juan L. Olmo, Sebastian Vent
 <span id="cb23-69"><a href="#cb23-69" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> IPython.display <span class="im">import</span> Markdown, display</span>
 <span id="cb23-70"><a href="#cb23-70" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb23-71"><a href="#cb23-71" aria-hidden="true" tabindex="-1"></a><span class="co"># Walk up from the current folder to the project root (the folder that contains src/eda_helpers.py),</span></span>
-<span id="cb23-72"><a href="#cb23-72" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports/ - or from any folder of a Quarto book inside the project.</span></span>
+<span id="cb23-72"><a href="#cb23-72" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.</span></span>
 <span id="cb23-73"><a href="#cb23-73" aria-hidden="true" tabindex="-1"></a>ROOT <span class="op">=</span> <span class="bu">next</span>(p <span class="cf">for</span> p <span class="kw">in</span> [Path.cwd(), <span class="op">*</span>Path.cwd().parents] <span class="cf">if</span> (p <span class="op">/</span> <span class="st">&quot;src&quot;</span> <span class="op">/</span> <span class="st">&quot;eda_helpers.py&quot;</span>).exists())</span>
 <span id="cb23-74"><a href="#cb23-74" aria-hidden="true" tabindex="-1"></a>sys.path.insert(<span class="dv">0</span>, <span class="bu">str</span>(ROOT <span class="op">/</span> <span class="st">&quot;src&quot;</span>))</span>
 <span id="cb23-75"><a href="#cb23-75" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> eda_helpers <span class="im">import</span> <span class="op">*</span>          <span class="co"># np, pd, plt, sns, stats, load_raw, load_clean, rate_by, constants, ...</span></span>
@@ -5054,7 +5054,7 @@ Strack, Beata, Jonathan P. DeShazo, Chris Gennings, Juan L. Olmo, Sebastian Vent
 <span id="cb23-816"><a href="#cb23-816" aria-hidden="true" tabindex="-1"></a>All random operations use fixed seeds (permutations for the noise floor: 0–4; random split: 0–4; grouped split: 0; stratified grouped folds: 42). <span class="in">`requirements.lock.txt`</span> gives the exact package versions. The document is rendered from the project folder with the virtual environment active:</span>
 <span id="cb23-817"><a href="#cb23-817" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb23-818"><a href="#cb23-818" aria-hidden="true" tabindex="-1"></a><span class="in">```powershell</span></span>
-<span id="cb23-819"><a href="#cb23-819" aria-hidden="true" tabindex="-1"></a><span class="in">python render_report.py          # renders reports/01_eda_report.qmd -&gt; reports/01_eda_report.html</span></span>
+<span id="cb23-819"><a href="#cb23-819" aria-hidden="true" tabindex="-1"></a><span class="in">python render_report.py          # renders reports_qd/01_eda_report.qmd -&gt; quarto_book/01_eda_report.html</span></span>
 <span id="cb23-820"><a href="#cb23-820" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
 <span id="cb23-821"><a href="#cb23-821" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb23-822"><a href="#cb23-822" aria-hidden="true" tabindex="-1"></a>The eight notebooks in <span class="in">`notebooks/01_eda/`</span> contain the complete analysis with all figures and tables. This report is the short version.</span>

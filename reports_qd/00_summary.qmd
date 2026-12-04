@@ -122,9 +122,9 @@ K = {"n_cols": len(qs), "n_not": int((qs["class"] == "Not missing completely at 
      "m_runs": len(allm), "m_better": int(allm["better_by_rule"].sum()), "m_worse": int(allm["worse_by_rule"].sum())}
 ```
 
-This stage is shared by the three tasks. The exploratory analysis is in `reports/01_eda_report.html`.
+This stage is shared by the three tasks. The exploratory analysis is in `quarto_book/01_eda_report.html`.
 
-The missing values were tested. In `{python} K["n_not"]` of `{python} K["n_cols"]` tested columns, the values are not missing by chance: a model predicts from the other columns whether a value is missing, with a ROC-AUC of `{python} K["auc_lo"]` to `{python} K["auc_hi"]` (0.5 is a coin toss, 1 is perfect). The methods to handle the missing values were compared in each task. The simple method does not fill in a missing value: "missing" becomes a category of its own (a level of its own). Of `{python} K["m_runs"]` runs with another method, `{python} K["m_better"]` are clearly better and `{python} K["m_worse"]` are clearly worse. The report is `reports/01b_data_quality_statistics_report.html`.
+The missing values were tested. In `{python} K["n_not"]` of `{python} K["n_cols"]` tested columns, the values are not missing by chance: a model predicts from the other columns whether a value is missing, with a ROC-AUC of `{python} K["auc_lo"]` to `{python} K["auc_hi"]` (0.5 is a coin toss, 1 is perfect). The methods to handle the missing values were compared in each task. The simple method does not fill in a missing value: "missing" becomes a category of its own (a level of its own). Of `{python} K["m_runs"]` runs with another method, `{python} K["m_better"]` are clearly better and `{python} K["m_worse"]` are clearly worse. The report is `quarto_book/01b_data_quality_statistics_report.html`.
 
 # Feature engineering {#sec-fe}
 
@@ -143,7 +143,7 @@ FE = {"built": len(fd), "kept": int((fd["status"] == "kept").sum()), "orig": len
                   else "The original columns give the better model." if pa["lo"] > 0 else "The engineered features give the better model.")}
 ```
 
-This stage was made for task 1. It built `{python} FE["built"]` features and its selection kept `{python} FE["kept"]` of them. On the test split, the average precision of the final model (LightGBM on the `{python} FE["orig"]` original columns) minus that of LightGBM on the selected features is `{python} FE["diff"]`. `{python} FE["verdict"]` The final model of task 1 uses the original columns. Tasks 2 and 3 use none of the engineered features. The report is `reports/02_fe_report.html`.
+This stage was made for task 1. It built `{python} FE["built"]` features and its selection kept `{python} FE["kept"]` of them. On the test split, the average precision of the final model (LightGBM on the `{python} FE["orig"]` original columns) minus that of LightGBM on the selected features is `{python} FE["diff"]`. `{python} FE["verdict"]` The final model of task 1 uses the original columns. Tasks 2 and 3 use none of the engineered features. The report is `quarto_book/02_fe_report.html`.
 
 # Task 1: readmission within 30 days, predicted at discharge {#sec-t1}
 
@@ -333,17 +333,17 @@ md_table(pd.DataFrame(rows), widths=[1, 4, 10, 4, 5])
 #| tbl-cap: "The eight stages of the workflow and the files that are the evidence of each stage. Every listed file exists (checked when this document is rendered)."
 NODES = [
     ("N1 Task and data intake", "The profile of each task; the raw file and its fingerprint in each lock.", ["tasks/task1_readmission.yaml", "tasks/task2_los.yaml", "tasks/task3_medchange.yaml", "reports/tables/01_data_dictionary.csv"]),
-    ("N2 Exploratory analysis and data quality", "Exploratory analysis; data-quality log; statistical treatment of missing values and outliers.", ["reports/01_eda_report.html", "reports/01b_data_quality_statistics_report.html", "reports/tables/02_data_quality_log.csv", "reports/tables/02b_missing_summary.csv"]),
+    ("N2 Exploratory analysis and data quality", "Exploratory analysis; data-quality log; statistical treatment of missing values and outliers.", ["quarto_book/01_eda_report.html", "quarto_book/01b_data_quality_statistics_report.html", "reports/tables/02_data_quality_log.csv", "reports/tables/02b_missing_summary.csv"]),
     ("N3 Preprocessing and partitioning", "Split by patient; preprocessing fitted inside each fold; methods for missing values compared.", ["data/processed/splits.csv", "data/processed/splits_all.csv", "src/features.py", "reports/tables/mod15_methods_summary.csv"]),
-    ("N4 Feature engineering", "Task 1: 113 engineered features, not used by the final model. All tasks: a guard on the permitted inputs.", ["reports/02_fe_report.html", "data/processed/feature_dictionary.csv", "src/tasks.py"]),
-    ("N5 Modelling and selection", "Candidates in the order of simplicity, a selection rule fixed in advance, a lock per task.", ["models/locked_spec.json", "models/task2_los/locked_spec.json", "models/task3_medchange/locked_spec.json", "reports/03_task1_11_tuning_selection_report.html"]),
-    ("N6 Evaluation", "One evaluation per task on the test patients, with intervals; methods for class imbalance compared (task 1).", ["reports/03_task1_13_test_evaluation_report.html", "reports/task2_los/tables/test_headline.csv", "reports/task3_medchange/tables/test_headline.csv", "reports/tables/mod16_summary.csv"]),
-    ("N7 Interpretation", "Claims with their kind and the result they rest on.", ["reports/03_task1_14_interpretation_limitations_report.html", "reports/tables/mod19_claims.csv", "reports/task2_los/tables/interpretation_claims.csv", "reports/task3_medchange/tables/interpretation_claims.csv"]),
-    ("N8 Reporting", "One report per task with method, results and interpretation apart; this summary.", ["reports/03_task1_15-19_additions_report.html", "reports/04_task2_los_report.html", "reports/05_task3_medchange_report.html"]),
+    ("N4 Feature engineering", "Task 1: 113 engineered features, not used by the final model. All tasks: a guard on the permitted inputs.", ["quarto_book/02_fe_report.html", "data/processed/feature_dictionary.csv", "src/tasks.py"]),
+    ("N5 Modelling and selection", "Candidates in the order of simplicity, a selection rule fixed in advance, a lock per task.", ["models/locked_spec.json", "models/task2_los/locked_spec.json", "models/task3_medchange/locked_spec.json", "quarto_book/03_task1_11_tuning_selection_report.html"]),
+    ("N6 Evaluation", "One evaluation per task on the test patients, with intervals; methods for class imbalance compared (task 1).", ["quarto_book/03_task1_13_test_evaluation_report.html", "reports/task2_los/tables/test_headline.csv", "reports/task3_medchange/tables/test_headline.csv", "reports/tables/mod16_summary.csv"]),
+    ("N7 Interpretation", "Claims with their kind and the result they rest on.", ["quarto_book/03_task1_14_interpretation_limitations_report.html", "reports/tables/mod19_claims.csv", "reports/task2_los/tables/interpretation_claims.csv", "reports/task3_medchange/tables/interpretation_claims.csv"]),
+    ("N8 Reporting", "One report per task with method, results and interpretation apart; this summary.", ["quarto_book/03_task1_15-19_additions_report.html", "quarto_book/04_task2_los_report.html", "quarto_book/05_task3_medchange_report.html"]),
 ]
 missing = [f for _, _, files in NODES for f in files if not (ROOT / f).exists()]
 assert not missing, f"evidence files that do not exist: {missing}"
 md_table(pd.DataFrame({"Stage": [n for n, _, _ in NODES], "What was done": [w for _, w, _ in NODES], "Evidence": ["; ".join(f"`{f}`" for f in files) for _, _, files in NODES]}), widths=[4, 7, 10])
 ```
 
-The earlier stages of task 1 (exploratory analysis, feature engineering, Phases 9 to 14) each have a detailed report in `reports/`. They are the record behind the task 1 results of this document.
+The earlier stages of task 1 (exploratory analysis, feature engineering, Phases 9 to 14) each have a detailed report in `quarto_book/`. They are the record behind the task 1 results of this document.

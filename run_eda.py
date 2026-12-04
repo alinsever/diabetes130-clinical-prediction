@@ -1,7 +1,7 @@
 """Re-run the whole EDA from scratch.
 
 Executes notebooks/01_eda/01 ... 08 in order (each saves its figures to reports/figures and tables to reports/tables)
-and exports an HTML copy of every notebook to reports/html/01_eda. The Quarto report reports/01_eda_report.qmd is
+and exports an HTML copy of every notebook to reports/html/01_eda. The Quarto report reports_qd/01_eda_report.qmd is
 rendered separately with `python render_report.py`.
 
 Usage (from the project folder, with the .venv active):
@@ -32,5 +32,5 @@ if __name__ == "__main__":
         nbconvert("--to", "html", "--output-dir", str(HTML_DIR), str(nb))
         print(f"[done] {nb.name}  ({time.time() - t0:.0f}s)", flush=True)
     print(f"\nAll {len(NOTEBOOKS)} notebooks finished in {time.time() - t_all:.0f}s")
-    print("Report : python render_report.py  ->  reports/01_eda_report.html (source: reports/01_eda_report.qmd)")
+    print("Report : python render_report.py  ->  quarto_book/01_eda_report.html (source: reports_qd/01_eda_report.qmd)")
     print("HTML   : reports/html/01_eda/")

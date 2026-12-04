@@ -1,8 +1,8 @@
-"""Render a report of the reports/ folder with this project's virtual environment.
+"""Render a report of reports_qd/ with this project's virtual environment and put the result in quarto_book/.
 
 Usage (from the project folder, with the .venv active):
-    python render_report.py                 # reports/01_eda_report.qmd -> reports/01_eda_report.html (self-contained)
-    python render_report.py 02_fe_report    # reports/02_fe_report.qmd  -> reports/02_fe_report.html (name with or without .qmd)
+    python render_report.py                 # reports_qd/01_eda_report.qmd -> quarto_book/01_eda_report.html (self-contained)
+    python render_report.py 02_fe_report    # reports_qd/02_fe_report.qmd  -> quarto_book/02_fe_report.html (name with or without .qmd)
     python render_report.py --to pdf        # any extra arguments are passed on to `quarto render` (pdf needs LaTeX)
 
 The reports are numbered in reading order: 00_summary, 01_eda_report, 01b_data_quality_statistics_report, 02_fe_report,
@@ -15,9 +15,13 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+SOURCE_DIR = ROOT / "reports_qd"     # .qmd sources (and the citation style)
+OUTPUT_DIR = ROOT / "quarto_book"    # rendered reports
+OUTPUT_EXT = (".html", ".pdf", ".docx")
 
 
 def pick_report(args: list[str]) -> tuple[Path, list[str]]:
@@ -25,7 +29,7 @@ def pick_report(args: list[str]) -> tuple[Path, list[str]]:
     name = "01_eda_report"
     if args and not args[0].startswith("-"):
         name, args = args[0], args[1:]
-    path = ROOT / "reports" / (name if name.endswith(".qmd") else f"{name}.qmd")
+    path = SOURCE_DIR / (name if name.endswith(".qmd") else f"{name}.qmd")
     if not path.exists():
         raise SystemExit(f"Report not found: {path}")
     return path, args
@@ -42,6 +46,17 @@ def find_quarto() -> str:
                      "(or `pip install quarto-cli` into the .venv) and run this script again.")
 
 
+def move_outputs(report: Path, since: float) -> None:
+    """Quarto writes the output beside the source; move what this render produced into quarto_book/."""
+    OUTPUT_DIR.mkdir(exist_ok=True)
+    for ext in OUTPUT_EXT:
+        out = report.with_suffix(ext)
+        if out.exists() and out.stat().st_mtime >= since:
+            target = OUTPUT_DIR / out.name
+            shutil.move(str(out), str(target))
+            print(f"-> {target.relative_to(ROOT)}", flush=True)
+
+
 if __name__ == "__main__":
     env = {**os.environ, "QUARTO_PYTHON": sys.executable, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     report, extra = pick_report(sys.argv[1:])
@@ -51,4 +66,8 @@ if __name__ == "__main__":
         extra = [*extra, "--no-execute-daemon"]
     cmd = [find_quarto(), "render", str(report), *extra]
     print(" ".join(cmd), flush=True)
-    sys.exit(subprocess.run(cmd, env=env).returncode)
+    start = time.time() - 1
+    code = subprocess.run(cmd, env=env).returncode
+    if code == 0:
+        move_outputs(report, start)
+    sys.exit(code)

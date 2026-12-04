@@ -8933,7 +8933,7 @@ How much information survives? Compare <strong>Cramér's V</strong> with the out
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
 <h3 id="Phase-4-%E2%80%93-decisions">Phase 4 – decisions<a class="anchor-link" href="#Phase-4-%E2%80%93-decisions">¶</a></h3><ul>
 <li><strong>gender</strong> keeps an explicit <code>Unknown</code>; <strong>race</strong> keeps <code>Missing</code>; both pooled by the 1% rule.</li>
-<li><strong>Age</strong>: ordered code and midpoint (trees / interactions). The age effect is not a straight line, so one-hot bands suit a linear model better (step 26), but they are <strong>not in the feature registry</strong>. Whether they help in the full feature set is tested in the design checks of <code>reports/02_fe_report.qmd</code>.</li>
+<li><strong>Age</strong>: ordered code and midpoint (trees / interactions). The age effect is not a straight line, so one-hot bands suit a linear model better (step 26), but they are <strong>not in the feature registry</strong>. Whether they help in the full feature set is tested in the design checks of <code>reports_qd/02_fe_report.qmd</code>.</li>
 <li>Admission type / source / discharge destination <strong>grouped</strong> into a few clinically meaningful levels each, retaining most of their association with the outcome (numbers above).</li>
 <li><code>change</code> / <code>diabetesMed</code> as 0/1 flags (redundancy checked later); HbA1c and glucose as <em>status category + measured flag + nested high flags</em>.</li>
 <li><strong>One-hot with a 1% rare-level threshold</strong>, fitted on training folds; no target encoding.</li>

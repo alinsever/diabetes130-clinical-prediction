@@ -134,7 +134,7 @@ md_table(pd.DataFrame({"Encounters": [f"{int(t.loc[0, 'encounters']):,}"], "Mean
                        "1 to 3 days": [f"{t.loc[0, 'share_1_to_3_days']:.1%}"], "7 days or more": [f"{t.loc[0, 'share_7_days_or_more']:.1%}"]}))
 ```
 
-![Length of stay in the training part.](task2_los/figures/dev_target_distribution.png){#fig-target width=62%}
+![Length of stay in the training part.](../reports/task2_los/figures/dev_target_distribution.png){#fig-target width=62%}
 
 ```{python}
 #| label: tbl-inputs
@@ -164,7 +164,7 @@ md_table(pd.DataFrame(rows), widths=[5, 4, 2, 2, 4, 2, 2, 2])
 
 The selected candidate is `{python} NAME`, with a cross-validated mean absolute error of `{python} K["cv_mae"]` days. The trivial model has `{python} K["cv_triv"]` days (@tbl-cv). @fig-search shows all candidates of the search, and @tbl-edge shows where the best one lies in the searched range.
 
-![Mean absolute error of each LightGBM configuration against the number of trees (five folds).](task2_los/figures/dev_search.png){#fig-search width=70%}
+![Mean absolute error of each LightGBM configuration against the number of trees (five folds).](../reports/task2_los/figures/dev_search.png){#fig-search width=70%}
 
 ```{python}
 #| label: tbl-edge
@@ -264,7 +264,7 @@ md_table(pd.DataFrame({"Observed stay (days)": t["observed_days"], "Encounters":
 
 The predictions lie between `{python} f"{rng['minimum']:.2f}"` and `{python} f"{rng['maximum']:.2f}"` days; 90% of them lie between `{python} f"{rng['p05']:.2f}"` and `{python} f"{rng['p95']:.2f}"` days (@tbl-bands, @fig-observed).
 
-![Left: mean prediction by observed length of stay. Right: observed against predicted in ten groups of equal size.](task2_los/figures/test_observed_predicted.png){#fig-observed width=92%}
+![Left: mean prediction by observed length of stay. Right: observed against predicted in ten groups of equal size.](../reports/task2_los/figures/test_observed_predicted.png){#fig-observed width=92%}
 
 ## The inputs that the model uses
 
