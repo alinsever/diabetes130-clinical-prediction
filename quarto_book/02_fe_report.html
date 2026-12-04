@@ -6,7 +6,7 @@
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
-<meta name="dcterms.date" content="2026-12-01">
+<meta name="dcterms.date" content="2026-12-04">
 
 <title>Feature Engineering for 30-Day Readmission Prediction on the Diabetes 130-US Hospitals Dataset</title>
 <style>
@@ -2309,7 +2309,7 @@ vertical-align: -.125em;
     <div>
     <div class="quarto-title-meta-heading">Published</div>
     <div class="quarto-title-meta-contents">
-      <p class="date">1 December 2026</p>
+      <p class="date">4 December 2026</p>
     </div>
   </div>
   
@@ -2336,7 +2336,7 @@ vertical-align: -.125em;
 <span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> IPython.display <span class="im">import</span> Markdown, display</span>
 <span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a><span class="co"># Walk up from the current folder to the project root (the folder that contains src/features.py),</span></span>
-<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports/ - or from any folder of a Quarto book inside the project.</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.</span></span>
 <span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>ROOT <span class="op">=</span> <span class="bu">next</span>(p <span class="cf">for</span> p <span class="kw">in</span> [Path.cwd(), <span class="op">*</span>Path.cwd().parents] <span class="cf">if</span> (p <span class="op">/</span> <span class="st">&quot;src&quot;</span> <span class="op">/</span> <span class="st">&quot;features.py&quot;</span>).exists())</span>
 <span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>sys.path.insert(<span class="dv">0</span>, <span class="bu">str</span>(ROOT <span class="op">/</span> <span class="st">&quot;src&quot;</span>))</span>
 <span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> eda_helpers <span class="im">import</span> <span class="op">*</span>          <span class="co"># np, pd, plt, sns, load_raw, constants (ID_COLS, MED_COLS, ...), colours, show</span></span>
@@ -6097,7 +6097,7 @@ Table 28: Python and package versions. SHA-256 fingerprint (first 20 characters
 </div>
 <p>All random operations use fixed seeds. The seeds are 42 and 43 for the assignment of patients to splits and folds, 42 for the models, 0 to 4 for the permutations of the noise floor in step 67, and 42 for the permutation importance and the patient bootstrap. <code>requirements.lock.txt</code> gives the exact package versions. The eight notebooks in <code>notebooks/02_fe/</code> make the result tables. This command runs them in order:</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb46"><pre class="sourceCode powershell code-with-copy"><code class="sourceCode powershell"><span id="cb46-1"><a href="#cb46-1" aria-hidden="true" tabindex="-1"></a>python run_fe<span class="op">.</span><span class="fu">py</span>                       <span class="co"># about 45-60 minutes; writes data/processed/ and reports/tables/fe*</span></span>
-<span id="cb46-2"><a href="#cb46-2" aria-hidden="true" tabindex="-1"></a>python render_report<span class="op">.</span><span class="fu">py</span> 02_fe_report      <span class="co"># renders reports/02_fe_report.qmd -&gt; reports/02_fe_report.html</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb46-2"><a href="#cb46-2" aria-hidden="true" tabindex="-1"></a>python render_report<span class="op">.</span><span class="fu">py</span> 02_fe_report      <span class="co"># renders reports_qd/02_fe_report.qmd -&gt; quarto_book/02_fe_report.html</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <p>The notebooks contain the complete analysis with more figures and tables. This report is the short version.</p>
 </section>
 <section id="sec-catalogue" class="level1 unnumbered">
@@ -7754,7 +7754,7 @@ Strack, Beata, Jonathan P. DeShazo, Chris Gennings, Juan L. Olmo, Sebastian Vent
 <span id="cb54-114"><a href="#cb54-114" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> IPython.display <span class="im">import</span> Markdown, display</span>
 <span id="cb54-115"><a href="#cb54-115" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb54-116"><a href="#cb54-116" aria-hidden="true" tabindex="-1"></a><span class="co"># Walk up from the current folder to the project root (the folder that contains src/features.py),</span></span>
-<span id="cb54-117"><a href="#cb54-117" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports/ - or from any folder of a Quarto book inside the project.</span></span>
+<span id="cb54-117"><a href="#cb54-117" aria-hidden="true" tabindex="-1"></a><span class="co"># so the report renders from reports_qd/ - or from any folder of a Quarto book inside the project.</span></span>
 <span id="cb54-118"><a href="#cb54-118" aria-hidden="true" tabindex="-1"></a>ROOT <span class="op">=</span> <span class="bu">next</span>(p <span class="cf">for</span> p <span class="kw">in</span> [Path.cwd(), <span class="op">*</span>Path.cwd().parents] <span class="cf">if</span> (p <span class="op">/</span> <span class="st">&quot;src&quot;</span> <span class="op">/</span> <span class="st">&quot;features.py&quot;</span>).exists())</span>
 <span id="cb54-119"><a href="#cb54-119" aria-hidden="true" tabindex="-1"></a>sys.path.insert(<span class="dv">0</span>, <span class="bu">str</span>(ROOT <span class="op">/</span> <span class="st">&quot;src&quot;</span>))</span>
 <span id="cb54-120"><a href="#cb54-120" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> eda_helpers <span class="im">import</span> <span class="op">*</span>          <span class="co"># np, pd, plt, sns, load_raw, constants (ID_COLS, MED_COLS, ...), colours, show</span></span>
@@ -8989,7 +8989,7 @@ Strack, Beata, Jonathan P. DeShazo, Chris Gennings, Juan L. Olmo, Sebastian Vent
 <span id="cb54-1437"><a href="#cb54-1437" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb54-1438"><a href="#cb54-1438" aria-hidden="true" tabindex="-1"></a><span class="in">```powershell</span></span>
 <span id="cb54-1439"><a href="#cb54-1439" aria-hidden="true" tabindex="-1"></a><span class="in">python run_fe.py                       # about 45-60 minutes; writes data/processed/ and reports/tables/fe*</span></span>
-<span id="cb54-1440"><a href="#cb54-1440" aria-hidden="true" tabindex="-1"></a><span class="in">python render_report.py 02_fe_report      # renders reports/02_fe_report.qmd -&gt; reports/02_fe_report.html</span></span>
+<span id="cb54-1440"><a href="#cb54-1440" aria-hidden="true" tabindex="-1"></a><span class="in">python render_report.py 02_fe_report      # renders reports_qd/02_fe_report.qmd -&gt; quarto_book/02_fe_report.html</span></span>
 <span id="cb54-1441"><a href="#cb54-1441" aria-hidden="true" tabindex="-1"></a><span class="in">```</span></span>
 <span id="cb54-1442"><a href="#cb54-1442" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb54-1443"><a href="#cb54-1443" aria-hidden="true" tabindex="-1"></a>The notebooks contain the complete analysis with more figures and tables. This report is the short version.</span>
